@@ -425,7 +425,7 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
             rowHeightRem={12.25}
             gapRem={1}
             scrollContainerRef={scrollRef}
-            getColumns={(w) => (w >= 1200 ? 5 : w >= 900 ? 4 : w >= 640 ? 3 : 2)}
+            getColumns={(w) => (w >= 1000 ? 4 : w >= 720 ? 3 : 2)}
             getItemKey={(item) => `${item.id}_${item.cmd}`}
             getFocusKey={(item) => `favcat-item:${item.id}:${item.seriesNumber || 0}`}
             initialFocusKey={recallFocus(scopeKey)}
@@ -473,7 +473,7 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
             rowHeightRem={17.25}
             gapRem={1}
             scrollContainerRef={scrollRef}
-            getColumns={(w) => (w >= 1260 ? 6 : w >= 980 ? 5 : w >= 740 ? 4 : w >= 500 ? 3 : 2)}
+            getColumns={(w) => (w >= 1150 ? 5 : w >= 860 ? 4 : w >= 600 ? 3 : 2)}
             getItemKey={(item) => `${item.id}_${item.cmd}`}
             getFocusKey={(item) => `favcat-item:${item.id}:${item.seriesNumber || 0}`}
             initialFocusKey={recallFocus(scopeKey)}

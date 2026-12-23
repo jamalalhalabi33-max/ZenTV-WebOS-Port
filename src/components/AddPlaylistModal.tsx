@@ -89,13 +89,13 @@ export const AddPlaylistModal: React.FC<AddPlaylistModalProps> = ({
     <ZenDialog
       open={open}
       title={editingPlaylist ? 'Edit M3U Playlist' : 'Add M3U Playlist'}
-      maxWidthClass="max-w-[540px]"
+      maxWidthClass="max-w-[31rem]"
       disableBackdropClose={loading}
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-3.5">
         <div>
-          <label className="mb-1.5 block text-[11.5px] font-semibold text-[#D5D1C8]">
+          <label className="mb-1.5 block text-[0.68rem] font-semibold text-[#D5D1C8]">
             Playlist URL (.m3u / .m3u8)
           </label>
           <input
@@ -105,12 +105,12 @@ export const AddPlaylistModal: React.FC<AddPlaylistModalProps> = ({
             placeholder="https://example.com/playlist.m3u"
             data-focusable="true"
             data-modal-initial="true"
-            className="h-11 w-full rounded-[10px] border border-[#3A352D] bg-[#131210] px-3.5 text-sm text-[#F4F1EA] placeholder-[#68655E]"
+            className="h-[2.6rem] w-full rounded-[0.6rem] border border-[#3A352D] bg-[#131210] px-3.5 text-[0.76rem] text-[#F4F1EA] placeholder-[#68655E]"
           />
         </div>
 
         <div>
-          <label className="mb-1.5 block text-[11.5px] font-semibold text-[#D5D1C8]">
+          <label className="mb-1.5 block text-[0.68rem] font-semibold text-[#D5D1C8]">
             Playlist Name (Optional)
           </label>
           <input
@@ -119,12 +119,12 @@ export const AddPlaylistModal: React.FC<AddPlaylistModalProps> = ({
             onChange={(e) => setName(e.target.value)}
             placeholder="My IPTV Playlist"
             data-focusable="true"
-            className="h-11 w-full rounded-[10px] border border-[#3A352D] bg-[#131210] px-3.5 text-sm text-[#F4F1EA] placeholder-[#68655E]"
+            className="h-[2.6rem] w-full rounded-[0.6rem] border border-[#3A352D] bg-[#131210] px-3.5 text-[0.76rem] text-[#F4F1EA] placeholder-[#68655E]"
           />
         </div>
 
         {error && (
-          <div className="flex items-start gap-2.5 rounded-[10px] border border-[#E05353]/40 bg-[#2D1818] px-3.5 py-2.5 text-xs text-[#F4B4B4]">
+          <div className="flex items-start gap-2.5 rounded-[0.6rem] border border-[#E05353]/40 bg-[#2D1818] px-3.5 py-2.5 text-[0.7rem] text-[#F4B4B4]">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#E05353]" />
             <span>{error}</span>
           </div>
@@ -137,7 +137,7 @@ export const AddPlaylistModal: React.FC<AddPlaylistModalProps> = ({
             data-focus-scale="subtle"
             disabled={loading}
             onClick={onClose}
-            className="min-w-[108px] rounded-[10px] border border-[#3A352D] bg-[#25231F] px-5 py-2.5 text-[13px] font-semibold text-[#F4F1EA] disabled:opacity-50"
+            className="min-w-[6rem] rounded-[0.6rem] border border-[#3A352D] bg-[#25231F] px-5 py-2.5 text-[0.76rem] font-semibold text-[#F4F1EA] disabled:opacity-50"
           >
             Cancel
           </button>
@@ -146,7 +146,7 @@ export const AddPlaylistModal: React.FC<AddPlaylistModalProps> = ({
             data-focusable="true"
             data-focus-scale="subtle"
             disabled={loading}
-            className="flex min-w-[126px] items-center justify-center gap-2 rounded-[10px] border border-[#D4AF37] bg-[#D4AF37] px-5 py-2.5 text-[13px] font-bold text-[#121212] disabled:opacity-60"
+            className="flex min-w-[7rem] items-center justify-center gap-2 rounded-[0.6rem] border border-[#D4AF37] bg-[#D4AF37] px-5 py-2.5 text-[0.76rem] font-bold text-[#121212] disabled:opacity-60"
           >
             {loading && <Loader2 className="h-4 w-4 animate-spin" />}
             {loading ? 'Loading…' : editingPlaylist ? 'Save Changes' : 'Add Playlist'}

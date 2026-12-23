@@ -78,14 +78,20 @@ body,
   -webkit-font-smoothing: antialiased;
 }
 
-/* Native 10-foot TV UI scaling on 1920x1080 LG webOS TVs & large screens */
+/* True 10-foot Smart TV UI scale matching native Android TV (~960x540dp on 1920x1080) */
 html.zen-tv-scale {
-  font-size: 22px;
+  font-size: 28px;
+}
+
+@media (max-width: 1599px) {
+  html.zen-tv-scale {
+    font-size: 19px;
+  }
 }
 
 @media (min-width: 1600px) {
   html {
-    font-size: 22px;
+    font-size: 28px;
   }
 }
 

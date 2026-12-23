@@ -89,9 +89,9 @@ const TeamLogoSlot: React.FC<TeamLogoSlotProps> = ({ logoUrl, teamName, ended })
         >
           <MatchesIcon className="h-10 w-10 text-[#D4AF37]/75" />
           {teamName && (
-            <span className="font-arabic line-clamp-1 max-w-full text-[11px] font-semibold text-[#F4F1EA]">
-              {teamName}
-            </span>
+              <span className="font-arabic line-clamp-1 max-w-full text-[0.62rem] font-semibold text-[#F4F1EA]">
+                {teamName}
+              </span>
           )}
         </div>
       )}
@@ -326,11 +326,11 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
   }, [activePlayback]);
 
   return (
-    <div className="zen-fade-in px-10 py-9">
-      <div className="mb-8 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          <MatchesIcon className="h-7 w-7 text-[#D4AF37]" />
-          <h1 className="font-display text-3xl font-bold tracking-tight text-[#F4F1EA]">Matches</h1>
+    <div className="zen-fade-in px-8 py-6">
+      <div className="mb-6 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <MatchesIcon className="h-[1.6rem] w-[1.6rem] text-[#D4AF37]" />
+          <h1 className="font-display text-[1.55rem] font-bold tracking-tight text-[#F4F1EA]">Matches</h1>
         </div>
         <button
           type="button"
@@ -338,9 +338,9 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
           data-focus-scale="subtle"
           onClick={() => void loadMatches(true)}
           aria-label="Refresh matches"
-          className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#2C2C2C] bg-[#1C1A17] text-[#D4AF37]"
+          className="flex h-[2.7rem] w-[2.7rem] items-center justify-center rounded-[0.75rem] border border-[#2C2C2C] bg-[#1C1A17] text-[#D4AF37]"
         >
-          <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`h-[1.1rem] w-[1.1rem] ${refreshing ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
@@ -403,32 +403,32 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
                     onNotify(match.localTimeText || 'TBD');
                   }
                 }}
-                className={`relative flex min-h-[120px] w-full items-center justify-between gap-1.5 rounded-[14px] px-2.5 py-3 text-center transition-colors sm:min-h-[144px] sm:gap-2 sm:px-4 ${cardClass}`}
+                className={`relative flex min-h-[7rem] w-full items-center justify-between gap-2 rounded-[0.9rem] px-3 py-3 text-center transition-colors sm:min-h-[8.2rem] sm:gap-2.5 sm:px-4 ${cardClass}`}
               >
                 <TeamLogoSlot logoUrl={match.homeLogo} teamName={match.homeName} ended={ended} />
 
-                <div className="flex w-14 shrink-0 flex-col items-center justify-center sm:w-20">
+                <div className="flex w-[4rem] shrink-0 flex-col items-center justify-center sm:w-[5rem]">
                   {isResolving ? (
                     <Loader2 className="h-6 w-6 animate-spin text-[#D4AF37]" />
                   ) : live ? (
-                    <span className="font-display text-xl font-bold tracking-wide text-[#F4F1EA]">
+                    <span className="font-display text-[1.1rem] font-bold tracking-wide text-[#F4F1EA]">
                       VS
                     </span>
                   ) : ended ? (
                     <>
-                      <span className="font-display text-lg font-bold tabular-nums text-[#9E9B93]">
+                      <span className="font-display text-[1rem] font-bold tabular-nums text-[#9E9B93]">
                         {hasScore ? finalScore : 'FT'}
                       </span>
                       {hasScore && (
-                        <span className="mt-0.5 text-xs font-semibold text-[#9E9B93]/70">FT</span>
+                        <span className="mt-0.5 text-[0.65rem] font-semibold text-[#9E9B93]/70">FT</span>
                       )}
                     </>
                   ) : (
                     <>
-                      <span className="font-display text-sm font-bold tracking-wide text-[#D4AF37]">
+                      <span className="font-display text-[0.76rem] font-bold tracking-wide text-[#D4AF37]">
                         VS
                       </span>
-                      <span className="font-display mt-0.5 text-base font-bold tabular-nums text-[#F4F1EA]">
+                      <span className="font-display mt-0.5 text-[0.9rem] font-bold tabular-nums text-[#F4F1EA]">
                         {match.localTimeText || 'TBD'}
                       </span>
                     </>
@@ -437,7 +437,7 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
                     match.beinChannelNumber &&
                     match.beinChannelNumber >= 1 &&
                     match.beinChannelNumber <= 9 && (
-                      <span className="mt-1 text-[10px] font-bold tracking-wide text-[#D4AF37]">
+                      <span className="mt-1 text-[0.58rem] font-bold tracking-wide text-[#D4AF37]">
                         beIN {match.beinChannelNumber}
                       </span>
                     )}
@@ -456,7 +456,7 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
           data-focus-scope="modal"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6"
         >
-          <div className="zen-dialog-shell w-full max-w-[460px] p-5">
+          <div className="zen-dialog-shell w-full max-w-[27rem] p-5">
             <div className="mb-4 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <h2 className="font-display text-lg font-bold text-[#D4AF37]">Select server</h2>
@@ -503,7 +503,7 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
                       embedReferer: chosen.embedReferer,
                     });
                   }}
-                  className="flex min-h-[46px] w-full items-center gap-3 rounded-xl border border-[#332E26] bg-[#201E1A] px-3 py-2.5 text-left text-sm font-semibold text-[#F4F1EA] hover:border-[#D4AF37]"
+                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-[0.75rem] border border-[#332E26] bg-[#201E1A] px-3 py-2 text-left text-[0.78rem] font-semibold text-[#F4F1EA] hover:border-[#D4AF37]"
                 >
                   <span className="zen-icon-chip flex h-7 w-7 shrink-0 items-center justify-center text-[#D4AF37]">
                     <Server className="h-3.5 w-3.5" />

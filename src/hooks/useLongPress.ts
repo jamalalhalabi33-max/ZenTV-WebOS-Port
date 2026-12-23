@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type React from 'react';
 
 interface LongPressHandlers<T extends HTMLElement> {
+  'data-longpress': 'true';
   onClick: (e: React.MouseEvent<T>) => void;
   onKeyDown: (e: React.KeyboardEvent<T>) => void;
   onKeyUp: (e: React.KeyboardEvent<T>) => void;
@@ -125,6 +126,7 @@ export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
   );
 
   return {
+    'data-longpress': 'true',
     onClick,
     onKeyDown,
     onKeyUp,

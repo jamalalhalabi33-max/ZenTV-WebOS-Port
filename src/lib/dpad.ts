@@ -421,3 +421,86 @@ export function isBackEvent(e: KeyboardEvent): boolean {
     e.keyCode === WEBOS_KEYCODES.ESCAPE
   );
 }
+
+export function isOkEvent(e: KeyboardEvent): boolean {
+  return (
+    e.key === 'Enter' ||
+    e.key === 'OK' ||
+    e.key === 'Select' ||
+    e.keyCode === WEBOS_KEYCODES.ENTER
+  );
+}
+
+/**
+ * Guarantees LG webOS remote OK activates whatever [data-focusable="true"] element has spatial focus:
+ * - For <input>/<textarea>/<select>: moves real DOM focus onto it so the webOS keyboard opens immediately.
+ * - For <button>/other controls: syncs focus and triggers .click() cleanly when not already handled.
+ * Returns true if the event was handled.
+ */
+export function handleGlobalOkKey(e: KeyboardEvent): boolean {
+  if (!isOkEvent(e) || e.defaultPrevented || e.repeat) return false;
+  const el = getCurrentFocusedEl();
+  if (!el) return false;
+
+  const tag = el.tagName;
+  const isTextControl = tag === 'INPUT' || tag === 'TEXTAREA';
+  const isSelect = tag === 'SELECT';
+
+  if (isTextControl || isSelect) {
+    const inputType = (el as HTMLInputElement).type;
+    if (document.activeElement !== el) {
+      e.preventDefault();
+      try {
+        el.focus();
+      } catch {
+        // Ignore older WebKit focus errors
+      }
+      if (inputType === 'checkbox' || inputType === 'radio' || isSelect) {
+        try {
+          el.click();
+        } catch {
+          // Ignore click errors
+        }
+      }
+      return true;
+    }
+    // Pressing OK on sidebar search while already editing dismisses the keyboard cleanly
+    if (isSidebarInput(el)) {
+      e.preventDefault();
+      try {
+        el.blur();
+      } catch {
+        // Ignore blur errors
+      }
+      el.setAttribute('data-focused', 'true');
+      return true;
+    }
+    return false;
+  }
+
+  // Non-input controls (e.g. +, Trash, nav items, settings rows, modal buttons)
+  // If already managed by useLongPress, let its own keyDown/keyUp fire when focused
+  if (el.getAttribute('data-longpress') === 'true') {
+    if (document.activeElement !== el) {
+      e.preventDefault();
+      try {
+        el.focus({ preventScroll: true });
+      } catch {
+        el.focus();
+      }
+      el.click();
+      return true;
+    }
+    return false;
+  }
+
+  // Prevent browser native duplicate click on Enter and trigger exactly one clean click
+  e.preventDefault();
+  try {
+    el.focus({ preventScroll: true });
+  } catch {
+    el.focus();
+  }
+  el.click();
+  return true;
+}

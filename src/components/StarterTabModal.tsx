@@ -34,10 +34,10 @@ export const StarterTabModal: React.FC<StarterTabModalProps> = ({
       open={open}
       title="Start screen"
       subtitle="Choose which tab opens when ZenTV launches"
-      maxWidthClass="max-w-[540px]"
+      maxWidthClass="max-w-[30rem]"
       onClose={onClose}
     >
-      <div className="grid grid-cols-3 gap-2.5">
+      <div className="grid grid-cols-3 gap-3">
         {OPTIONS.map((opt) => {
           const Icon = opt.icon;
           const active = opt.id === currentTab;
@@ -50,22 +50,22 @@ export const StarterTabModal: React.FC<StarterTabModalProps> = ({
               data-starter-opt={opt.id}
               data-card-variant={active ? 'gold' : undefined}
               onClick={() => onSelect(opt.id)}
-              className={`flex min-h-[104px] flex-col items-center justify-center gap-2.5 rounded-xl border p-4 text-center transition-colors ${
+              className={`flex min-h-[6rem] flex-col items-center justify-center gap-2.5 rounded-[0.85rem] border p-4 text-center transition-colors ${
                 active
                   ? 'border-[#D4AF37] bg-[#262215] text-[#D4AF37]'
                   : 'border-[#332E26] bg-[#201E1A] text-[#F4F1EA] hover:border-[#5C4A21]'
               }`}
             >
               <span
-                className={`flex h-9 w-9 items-center justify-center rounded-lg border ${
+                className={`flex h-[2.2rem] w-[2.2rem] items-center justify-center rounded-[0.55rem] border ${
                   active
                     ? 'border-[#D4AF37]/50 bg-[#322B16] text-[#D4AF37]'
                     : 'border-[#D4AF37]/25 bg-[#2B261D] text-[#9E9B93]'
                 }`}
               >
-                <Icon className="h-[18px] w-[18px]" />
+                <Icon className="h-[1.05rem] w-[1.05rem]" />
               </span>
-              <span className="text-[13.5px] font-bold">{opt.label}</span>
+              <span className="text-[0.78rem] font-bold">{opt.label}</span>
             </button>
           );
         })}

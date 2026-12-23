@@ -27,6 +27,7 @@ import { ensureWebOsProxyService, getProxiedImageUrl, resolveStream } from './li
 import { copyTextSafe } from './lib/clipboard';
 import {
   getDirectionFromEvent,
+  handleGlobalOkKey,
   isBackEvent,
   moveSpatialFocus,
   recallFocus,
@@ -84,8 +85,8 @@ const NAV_ITEMS: Array<{
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
-const NAV_ITEM_HEIGHT_REM = 3;
-const NAV_ITEM_GAP_REM = 0.5;
+const NAV_ITEM_HEIGHT_REM = 2.75;
+const NAV_ITEM_GAP_REM = 0.35;
 
 interface HomeSourceCardProps {
   id: string;
@@ -119,17 +120,17 @@ const HomeSourceCard: React.FC<HomeSourceCardProps> = ({
         data-focus-default={isDefault ? 'true' : undefined}
         data-focus-scale="subtle"
         {...handlers}
-        className="flex h-[74px] flex-1 items-center gap-3.5 rounded-[16px] border border-[#2C2C2C] bg-[#1E1E1E] px-3.5 py-3 text-left"
+        className="flex h-[4.4rem] flex-1 items-center gap-3 rounded-[0.95rem] border border-[#2C2C2C] bg-[#1E1E1E] px-3.5 py-2.5 text-left"
       >
-        <div className="zen-icon-chip flex h-11 w-11 shrink-0 items-center justify-center text-[#D4AF37]">
-          <Icon className="h-5 w-5" strokeWidth={1.8} />
+        <div className="zen-icon-chip flex h-[2.6rem] w-[2.6rem] shrink-0 items-center justify-center text-[#D4AF37]">
+          <Icon className="h-[1.2rem] w-[1.2rem]" strokeWidth={1.8} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="font-arabic line-clamp-2 text-[15px] font-bold leading-snug text-[#F4F1EA]">
+          <div className="font-arabic line-clamp-2 text-[0.82rem] font-bold leading-snug text-[#F4F1EA]">
             {name}
           </div>
           {kind === 'playlist' && (
-            <div className="mt-0.5 text-[11px] font-medium text-[#9E9B93]">M3U Playlist</div>
+            <div className="mt-0.5 text-[0.64rem] font-medium text-[#9E9B93]">M3U Playlist</div>
           )}
         </div>
       </button>
@@ -141,9 +142,9 @@ const HomeSourceCard: React.FC<HomeSourceCardProps> = ({
         data-card-variant="danger"
         onClick={onDelete}
         aria-label={`Remove ${name}`}
-        className="flex h-[74px] w-12 shrink-0 items-center justify-center rounded-[16px] border border-[#4B2323] bg-[#241616] text-[#E05353] hover:border-[#E05353]"
+        className="flex h-[4.4rem] w-[3rem] shrink-0 items-center justify-center rounded-[0.95rem] border border-[#4B2323] bg-[#241616] text-[#E05353] hover:border-[#E05353]"
       >
-        <Trash2 className="h-4 w-4" strokeWidth={2} />
+        <Trash2 className="h-[1rem] w-[1rem]" strokeWidth={2} />
       </button>
     </div>
   );
@@ -169,15 +170,15 @@ const FavItemCard: React.FC<FavItemCardProps> = ({ fav, imgUrl, isDefault, onOpe
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant="gold"
       {...handlers}
-      className="relative flex flex-col rounded-[20px] border border-[#5C4A21] bg-[#1E1E1E] p-3.5 text-left"
+      className="relative flex flex-col rounded-[1rem] border border-[#5C4A21] bg-[#1E1E1E] p-3 text-left"
     >
-      <div className="mb-3 flex h-28 w-full items-center justify-center overflow-hidden rounded-2xl bg-[#141311] p-2">
+      <div className="mb-2.5 flex h-[6rem] w-full items-center justify-center overflow-hidden rounded-[0.8rem] bg-[#141311] p-2">
         <MediaImage src={imgUrl} alt={displayName} mediaType={fav.mediaType} fit="contain" />
       </div>
-      <div className="font-arabic line-clamp-2 min-h-[2.4rem] text-center text-sm font-bold text-[#F4F1EA]">
+      <div className="font-arabic line-clamp-2 min-h-[2.2rem] text-center text-[0.78rem] font-bold leading-snug text-[#F4F1EA]">
         {displayName}
       </div>
-      <div className="mt-1 flex items-center justify-center gap-1.5 text-[11px] text-[#9E9B93]">
+      <div className="mt-1 flex items-center justify-center gap-1.5 text-[0.62rem] text-[#9E9B93]">
         <span className="truncate">{fav.portalName}</span>
         <span aria-hidden="true">·</span>
         <span>
@@ -186,9 +187,9 @@ const FavItemCard: React.FC<FavItemCardProps> = ({ fav, imgUrl, isDefault, onOpe
       </div>
       <span
         aria-hidden="true"
-        className="absolute right-3 top-3 flex h-6 w-6 items-center justify-center rounded-full bg-[#121212]/85"
+        className="absolute right-2.5 top-2.5 flex h-[1.45rem] w-[1.45rem] items-center justify-center rounded-full bg-[#121212]/85"
       >
-        <Star className="h-3.5 w-3.5 fill-[#D4AF37] text-[#D4AF37]" />
+        <Star className="h-[0.8rem] w-[0.8rem] fill-[#D4AF37] text-[#D4AF37]" />
       </span>
     </button>
   );
@@ -224,28 +225,28 @@ const FavCatCard: React.FC<FavCatCardProps> = ({ favCat, isDefault, onOpen, onOp
       data-card-variant={hasCustom ? 'custom' : 'gold'}
       style={customStyle}
       {...handlers}
-      className={`flex min-h-[72px] w-full items-center gap-3.5 rounded-[18px] border px-4 py-3.5 text-left ${
+      className={`flex min-h-[4.3rem] w-full items-center gap-3 rounded-[0.95rem] border px-3.5 py-3 text-left ${
         hasCustom ? '' : 'border-[#5C4A21] bg-gradient-to-br from-[#241F14] to-[#1B1915]'
       }`}
     >
       <div
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
+        className="flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center rounded-[0.55rem]"
         style={{
           backgroundColor: hasCustom ? preset.badgeBgColor : '#141311',
           color: hasCustom ? preset.badgeTextColor : '#D4AF37',
         }}
       >
-        <Folder className="h-4 w-4" strokeWidth={2} />
+        <Folder className="h-[1rem] w-[1rem]" strokeWidth={2} />
       </div>
       <div className="min-w-0 flex-1">
         <div
-          className="font-arabic truncate text-sm font-bold"
+          className="font-arabic truncate text-[0.8rem] font-bold"
           style={{ color: preset.titleTextColor }}
         >
           {favCat.title}
         </div>
         <div
-          className="mt-0.5 flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11px]"
+          className="mt-0.5 flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-[0.62rem]"
           style={{ color: hasCustom ? preset.titleTextColor : '#9E9B93', opacity: hasCustom ? 0.85 : 1 }}
         >
           <span className="truncate">{favCat.portalName}</span>
@@ -266,7 +267,7 @@ const FavCatCard: React.FC<FavCatCardProps> = ({ favCat, isDefault, onOpen, onOp
       </div>
       <Star
         aria-hidden="true"
-        className="h-4 w-4 shrink-0"
+        className="h-[1rem] w-[1rem] shrink-0"
         style={{ fill: preset.iconTintColor, color: preset.iconTintColor }}
       />
     </button>
@@ -661,17 +662,34 @@ export default function App() {
     });
   }, [playback]);
 
-  // Global LG webOS TV D-pad & Back button controller
+  // Global LG webOS TV D-pad, OK, & Back button controller
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (playback || anyAppModalOpen) return;
+      if (playback) return;
 
       const target = e.target as HTMLElement | null;
       const isTextInput =
         target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
 
+      // Guarantee OK/Enter activates inputs (opens webOS keyboard) and every button inside app & modals
+      if (handleGlobalOkKey(e)) {
+        return;
+      }
+
+      if (anyAppModalOpen) return;
+
       if (isBackEvent(e)) {
         e.preventDefault();
+        // If typing in a text input, Back dismisses the on-screen keyboard first while keeping focus on it
+        if (isTextInput && target) {
+          try {
+            target.blur();
+          } catch {
+            // Ignore blur errors
+          }
+          target.setAttribute('data-focused', 'true');
+          return;
+        }
         if (activePortal || activePlaylist) {
           const stepEvt = new CustomEvent('zentv:step-back', { cancelable: true });
           window.dispatchEvent(stepEvt);
@@ -773,19 +791,19 @@ export default function App() {
   return (
     <div className="flex h-full w-full overflow-hidden bg-[#121212] text-[#F4F1EA]">
       {/* Authentic 1:1 ZenTV Obsidian Gold Left Navigation Rail */}
-      <aside className="flex w-64 shrink-0 flex-col border-r border-[#2B2823] bg-[#1C1A17] px-5 py-7">
-        <div className="mb-7 flex items-center px-2">
+      <aside className="flex w-[12.25rem] shrink-0 flex-col border-r border-[#2B2823] bg-[#1C1A17] px-4 py-6">
+        <div className="mb-6 flex items-center px-1.5">
           <img
             src="./brand/zentv-logo.png"
             alt="ZenTV"
-            className="h-11 w-auto select-none object-contain"
+            className="h-[2.3rem] w-auto select-none object-contain"
             draggable={false}
           />
         </div>
 
-        {/* Search Rail Input (data-sidebar-search prevents accidental auto-focus) */}
-        <div className="relative mb-6">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4AF37]" />
+        {/* Search Rail Input (data-sidebar-search prevents accidental auto-focus; OK opens keyboard) */}
+        <div className="relative mb-5">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-[0.95rem] w-[0.95rem] -translate-y-1/2 text-[#D4AF37]" />
           <input
             type="text"
             value={searchQuery}
@@ -793,7 +811,7 @@ export default function App() {
             placeholder="Search…"
             data-focusable="true"
             data-sidebar-search="true"
-            className="w-full rounded-xl border border-[#2B2823] bg-[#131210] py-2.5 pl-10 pr-3 text-sm text-[#F4F1EA] placeholder-[#7A7872]"
+            className="h-[2.5rem] w-full rounded-[0.7rem] border border-[#2B2823] bg-[#131210] pl-[2.25rem] pr-3 text-[0.74rem] text-[#F4F1EA] placeholder-[#7A7872]"
           />
         </div>
 
@@ -837,7 +855,7 @@ export default function App() {
                   height: `${NAV_ITEM_HEIGHT_REM}rem`,
                   marginTop: idx === 0 ? 0 : `${NAV_ITEM_GAP_REM}rem`,
                 }}
-                className={`relative z-10 flex w-full items-center gap-3.5 whitespace-nowrap rounded-[11px] border border-transparent px-4 text-left text-[15px] font-semibold ${
+                className={`relative z-10 flex w-full items-center gap-3 whitespace-nowrap rounded-[0.65rem] border border-transparent px-3.5 text-left text-[0.8rem] font-semibold ${
                   active ? 'text-[#F4F1EA]' : 'text-[#9E9B93] hover:text-[#F4F1EA]'
                 }`}
               >
@@ -846,7 +864,7 @@ export default function App() {
                   className={active ? 'zen-nav-icon-nudge flex shrink-0' : 'flex shrink-0'}
                 >
                   <Icon
-                    className={`h-[19px] w-[19px] ${active ? 'text-[#D4AF37]' : 'text-[#9E9B93]'}`}
+                    className={`h-[1.05rem] w-[1.05rem] ${active ? 'text-[#D4AF37]' : 'text-[#9E9B93]'}`}
                     strokeWidth={2}
                   />
                 </span>
@@ -967,23 +985,23 @@ export default function App() {
             }}
           />
         ) : activeTab === 'favorites' ? (
-          <div className="zen-fade-in px-10 py-9">
-            <div className="mb-8">
-              <h1 className="font-display text-3xl font-bold tracking-tight text-[#F4F1EA]">
+          <div className="zen-fade-in px-8 py-6">
+            <div className="mb-6">
+              <h1 className="font-display text-[1.55rem] font-bold tracking-tight text-[#F4F1EA]">
                 Favorites
               </h1>
             </div>
 
             {filteredFavCats.length === 0 && filteredFavorites.length === 0 ? (
-              <div className="flex h-64 flex-col items-center justify-center rounded-2xl border border-[#2B2823] bg-[#1C1A17] text-center">
-                <Heart className="mb-3 h-8 w-8 text-[#8C6D33]" />
-                <p className="text-base font-semibold text-[#F4F1EA]">No favorites</p>
+              <div className="flex h-[15rem] flex-col items-center justify-center rounded-[1rem] border border-[#2B2823] bg-[#1C1A17] text-center">
+                <Heart className="mb-3 h-[2.2rem] w-[2.2rem] text-[#8C6D33]" />
+                <p className="text-[0.95rem] font-semibold text-[#F4F1EA]">No favorites</p>
               </div>
             ) : (
-              <div className="space-y-9">
+              <div className="space-y-7">
                 {filteredFavCats.length > 0 && (
                   <section>
-                    <h2 className="mb-3.5 text-sm font-semibold text-[#9E9B93]">Categories</h2>
+                    <h2 className="mb-3 text-[0.76rem] font-semibold text-[#9E9B93]">Categories</h2>
                     <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
                       {filteredFavCats.map((favCat, idx) => (
                         <FavCatCard
@@ -1008,10 +1026,10 @@ export default function App() {
 
                 {filteredFavorites.length > 0 && (
                   <section>
-                    <h2 className="mb-3.5 text-sm font-semibold text-[#9E9B93]">
+                    <h2 className="mb-3 text-[0.76rem] font-semibold text-[#9E9B93]">
                       Channels, Movies &amp; Shows
                     </h2>
-                    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
                       {filteredFavorites.map((fav, idx) => {
                         const isM3u = fav.sourceKind === 'm3u' || fav.item.isDirectStream;
                         const portal = isM3u
@@ -1073,9 +1091,9 @@ export default function App() {
           </div>
         ) : (
           /* 1:1 Home Screen: compact square '+' button + clean 2-column horizontal source cards */
-          <div className="zen-fade-in px-10 py-9">
-            <div className="mb-8 flex items-center justify-between gap-4">
-              <h1 className="font-display text-3xl font-bold tracking-tight text-[#F4F1EA]">
+          <div className="zen-fade-in px-8 py-6">
+            <div className="mb-6 flex items-center justify-between gap-4">
+              <h1 className="font-display text-[1.55rem] font-bold tracking-tight text-[#F4F1EA]">
                 Home
               </h1>
               <button
@@ -1087,17 +1105,17 @@ export default function App() {
                 }
                 aria-label="Add source"
                 onClick={() => setSourceTypeModalOpen(true)}
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] border border-[#D4AF37]/35 bg-[#1F1C17] text-[#D4AF37] hover:border-[#D4AF37]"
+                className="flex h-[2.7rem] w-[2.7rem] shrink-0 items-center justify-center rounded-[0.75rem] border border-[#D4AF37]/35 bg-[#1F1C17] text-[#D4AF37] hover:border-[#D4AF37]"
               >
-                <Plus className="h-5 w-5" strokeWidth={2.5} />
+                <Plus className="h-[1.3rem] w-[1.3rem]" strokeWidth={2.5} />
               </button>
             </div>
 
             {filteredPortals.length === 0 && filteredPlaylists.length === 0 ? (
-              <div className="flex h-64 flex-col items-center justify-center gap-3 rounded-2xl border border-[#2B2823] bg-[#1A1916] text-center">
-                <Server className="h-8 w-8 text-[#8C6D33]" strokeWidth={1.8} />
-                <p className="text-base font-semibold text-[#F4F1EA]">No sources yet</p>
-                <p className="text-xs text-[#9E9B93]">
+              <div className="flex h-[15rem] flex-col items-center justify-center gap-3 rounded-[1rem] border border-[#2B2823] bg-[#1A1916] px-6 text-center">
+                <Server className="h-[2.2rem] w-[2.2rem] text-[#8C6D33]" strokeWidth={1.8} />
+                <p className="text-[0.95rem] font-semibold text-[#F4F1EA]">No sources yet</p>
+                <p className="text-[0.72rem] text-[#9E9B93]">
                   Press the + button to add a Stalker Portal or M3U Playlist
                 </p>
               </div>
@@ -1149,7 +1167,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className="zen-fade-in pointer-events-none fixed bottom-8 left-1/2 z-40 -translate-x-1/2 rounded-[14px] border border-[#D4AF37]/30 bg-[#141414]/95 px-5 py-2.5 text-sm font-semibold text-[#F4F1EA] shadow-2xl"
+          className="zen-fade-in pointer-events-none fixed bottom-8 left-1/2 z-40 -translate-x-1/2 rounded-[0.8rem] border border-[#D4AF37]/30 bg-[#141414]/95 px-5 py-2.5 text-[0.78rem] font-semibold text-[#F4F1EA] shadow-2xl"
         >
           {toast}
         </div>

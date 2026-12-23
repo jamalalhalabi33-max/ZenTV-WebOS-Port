@@ -15,7 +15,7 @@ export const ZenDialog: React.FC<ZenDialogProps> = ({
   open,
   title,
   subtitle,
-  maxWidthClass = 'max-w-[540px]',
+  maxWidthClass = 'max-w-[30rem]',
   onClose,
   disableBackdropClose = false,
   children,
@@ -38,7 +38,7 @@ export const ZenDialog: React.FC<ZenDialogProps> = ({
   return (
     <div
       data-focus-scope="modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-5"
       onClick={(e) => {
         if (e.target === e.currentTarget && !disableBackdropClose) {
           onClose();
@@ -47,11 +47,11 @@ export const ZenDialog: React.FC<ZenDialogProps> = ({
     >
       <div className={`zen-dialog-shell w-full ${maxWidthClass} max-h-[90vh] overflow-y-auto p-5`}>
         <div className="mb-4">
-          <h2 className="font-display text-lg font-bold tracking-tight text-[#D4AF37]">
+          <h2 className="font-display text-[1.05rem] font-bold tracking-tight text-[#D4AF37]">
             {title}
           </h2>
           {subtitle && (
-            <p className="font-arabic mt-1 truncate text-xs text-[#9E9B93]">{subtitle}</p>
+            <p className="font-arabic mt-1 truncate text-[0.7rem] text-[#9E9B93]">{subtitle}</p>
           )}
         </div>
         {children}
@@ -90,7 +90,7 @@ export const ZenDialogMenuOption: React.FC<ZenDialogMenuOptionProps> = ({
       data-modal-initial={initialFocus ? 'true' : undefined}
       data-card-variant={danger ? 'danger' : active ? 'gold' : undefined}
       onClick={onClick}
-      className={`flex min-h-[46px] items-center gap-3 rounded-xl border px-2.5 py-2 text-left transition-colors ${
+      className={`flex min-h-[2.75rem] items-center gap-3 rounded-[0.75rem] border px-3 py-2 text-left transition-colors ${
         fullWidth ? 'col-span-2 w-full' : 'w-full'
       } ${
         danger
@@ -101,7 +101,7 @@ export const ZenDialogMenuOption: React.FC<ZenDialogMenuOptionProps> = ({
       }`}
     >
       <span
-        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
+        className={`flex h-[1.85rem] w-[1.85rem] shrink-0 items-center justify-center rounded-[0.5rem] border ${
           danger
             ? 'border-[#E05353]/35 bg-[#341A1A] text-[#E05353]'
             : 'border-[#D4AF37]/30 bg-[#2B261D] text-[#D4AF37]'
@@ -109,11 +109,11 @@ export const ZenDialogMenuOption: React.FC<ZenDialogMenuOptionProps> = ({
       >
         {icon}
       </span>
-      <span className="font-arabic min-w-0 flex-1 truncate text-[13.5px] font-semibold">
+      <span className="font-arabic min-w-0 flex-1 truncate text-[0.78rem] font-semibold">
         {label}
       </span>
       {rightText && (
-        <span className="shrink-0 text-[11px] font-semibold text-[#D4AF37]">{rightText}</span>
+        <span className="shrink-0 text-[0.65rem] font-semibold text-[#D4AF37]">{rightText}</span>
       )}
     </button>
   );
@@ -141,13 +141,13 @@ export const ZenDialogFooter: React.FC<ZenDialogFooterProps> = ({
   onConfirm,
 }) => {
   return (
-    <div className="mt-5 flex items-center justify-end gap-2.5">
+    <div className="mt-4 flex items-center justify-end gap-2.5">
       <button
         type="button"
         data-focusable="true"
         data-focus-scale="subtle"
         onClick={onCancel}
-        className="min-w-[108px] rounded-[10px] border border-[#3A352D] bg-[#25231F] px-5 py-2.5 text-[13px] font-semibold text-[#F4F1EA] hover:border-[#5A5448]"
+        className="min-w-[6rem] rounded-[0.6rem] border border-[#3A352D] bg-[#25231F] px-5 py-2.5 text-[0.76rem] font-semibold text-[#F4F1EA] hover:border-[#5A5448]"
       >
         {cancelLabel}
       </button>
@@ -158,7 +158,7 @@ export const ZenDialogFooter: React.FC<ZenDialogFooterProps> = ({
           data-focus-scale="subtle"
           disabled={confirmDisabled || confirmLoading}
           onClick={confirmType === 'button' ? onConfirm : undefined}
-          className={`flex min-w-[116px] items-center justify-center gap-2 rounded-[10px] border px-5 py-2.5 text-[13px] font-bold disabled:opacity-55 ${
+          className={`flex min-w-[6.5rem] items-center justify-center gap-2 rounded-[0.6rem] border px-5 py-2.5 text-[0.76rem] font-bold disabled:opacity-55 ${
             confirmDanger
               ? 'border-[#E05353] bg-[#E05353] text-white'
               : 'border-[#D4AF37] bg-[#D4AF37] text-[#121212]'

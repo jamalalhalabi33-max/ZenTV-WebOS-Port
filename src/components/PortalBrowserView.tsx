@@ -752,7 +752,7 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
                   rowHeightRem={4.5}
                   gapRem={0.875}
                   scrollContainerRef={catScrollRef}
-                  getColumns={(w) => (w >= 1150 ? 4 : w >= 800 ? 3 : w >= 520 ? 2 : 1)}
+                  getColumns={(w) => (w >= 1000 ? 3 : w >= 640 ? 2 : 1)}
                   getItemKey={(cat) => cat.id}
                   getFocusKey={(cat) => `cat:${cat.id}`}
                   initialFocusKey={recallFocus(catsScopeKey)}
@@ -906,7 +906,7 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
             rowHeightRem={12.25}
             gapRem={1}
             scrollContainerRef={itemScrollRef}
-            getColumns={(w) => (w >= 1200 ? 5 : w >= 900 ? 4 : w >= 640 ? 3 : 2)}
+            getColumns={(w) => (w >= 1000 ? 4 : w >= 720 ? 3 : 2)}
             getItemKey={(item) => `${item.id}_${item.cmd}`}
             getFocusKey={(item) => `item:${item.id}:${item.seriesNumber || 0}`}
             initialFocusKey={recallFocus(itemsScopeKey)}
@@ -954,7 +954,7 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
             rowHeightRem={17.25}
             gapRem={1}
             scrollContainerRef={itemScrollRef}
-            getColumns={(w) => (w >= 1260 ? 6 : w >= 980 ? 5 : w >= 740 ? 4 : w >= 500 ? 3 : 2)}
+            getColumns={(w) => (w >= 1150 ? 5 : w >= 860 ? 4 : w >= 600 ? 3 : 2)}
             getItemKey={(item) => `${item.id}_${item.cmd}`}
             getFocusKey={(item) => `item:${item.id}:${item.seriesNumber || 0}`}
             initialFocusKey={recallFocus(itemsScopeKey)}

@@ -296,7 +296,7 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
             rowHeightRem={4.75}
             gapRem={0.875}
             scrollContainerRef={scrollRef}
-            getColumns={(w) => (w >= 1150 ? 4 : w >= 800 ? 3 : w >= 520 ? 2 : 1)}
+            getColumns={(w) => (w >= 1000 ? 3 : w >= 640 ? 2 : 1)}
             getItemKey={(g) => g.key}
             getFocusKey={(g) => `m3ugrp:${g.key}`}
             initialFocusKey={recallFocus(`m3u:${playlist.id}:groups`)}
@@ -325,7 +325,7 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
             rowHeightRem={12.25}
             gapRem={1}
             scrollContainerRef={scrollRef}
-            getColumns={(w) => (w >= 1200 ? 5 : w >= 900 ? 4 : w >= 640 ? 3 : 2)}
+            getColumns={(w) => (w >= 1000 ? 4 : w >= 720 ? 3 : 2)}
             getItemKey={(entry) => entry.id}
             renderItem={(entry, idx) => {
               const item = entryToMediaItem(playlist.id, entry);
