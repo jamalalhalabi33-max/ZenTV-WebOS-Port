@@ -1,0 +1,219 @@
+import type {
+  AppSettings,
+  FavoriteCategory,
+  M3uPlaylist,
+  StalkerFavorite,
+  StalkerPortal,
+  StarterTab,
+  WatchProgressEntry,
+} from '../types';
+
+const KEYS = {
+  portals: 'zentv_webos_portals_v1',
+  playlists: 'zentv_webos_playlists_v1',
+  favorites: 'zentv_webos_favorites_v1',
+  favoriteCategories: 'zentv_webos_favorite_categories_v1',
+  settings: 'zentv_webos_settings_v1',
+  watchProgress: 'zentv_webos_watch_progress_v1',
+};
+
+const MAX_WATCH_PROGRESS_ENTRIES = 200;
+
+export function isWebOsRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as Record<string, unknown>;
+  return Boolean(
+    w.webOS ||
+      w.webOSSystem ||
+      w.PalmSystem ||
+      (window.location.protocol === 'file:' && /web0s|webos|smarttv/i.test(navigator.userAgent))
+  );
+}
+
+export function getDefaultSettings(): AppSettings {
+  return {
+    playerEngine: isWebOsRuntime() ? 'lg-hardware' : 'web',
+    stalkerhekEnabled: true,
+    hlsModeEnabled: true,
+    matchSourceMode: 'default',
+    beinFavoriteCategoryId: '',
+    beinFavoriteCategoryName: '',
+    starterTab: 'home',
+  };
+}
+
+function normalizeStarterTab(raw: unknown): StarterTab {
+  if (raw === 'favorites' || raw === 'matches' || raw === 'home') return raw;
+  return 'home';
+}
+
+export function loadSettings(): AppSettings {
+  const defaults = getDefaultSettings();
+  try {
+    const raw = localStorage.getItem(KEYS.settings);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return {
+      playerEngine:
+        parsed.playerEngine === 'lg-hardware' || parsed.playerEngine === 'web'
+          ? parsed.playerEngine
+          : defaults.playerEngine,
+      stalkerhekEnabled:
+        typeof parsed.stalkerhekEnabled === 'boolean'
+          ? parsed.stalkerhekEnabled
+          : defaults.stalkerhekEnabled,
+      hlsModeEnabled:
+        typeof parsed.hlsModeEnabled === 'boolean'
+          ? parsed.hlsModeEnabled
+          : defaults.hlsModeEnabled,
+      matchSourceMode:
+        parsed.matchSourceMode === 'bein_ar' || parsed.matchSourceMode === 'default'
+          ? parsed.matchSourceMode
+          : defaults.matchSourceMode,
+      beinFavoriteCategoryId:
+        typeof parsed.beinFavoriteCategoryId === 'string'
+          ? parsed.beinFavoriteCategoryId.trim()
+          : '',
+      beinFavoriteCategoryName:
+        typeof parsed.beinFavoriteCategoryName === 'string'
+          ? parsed.beinFavoriteCategoryName.trim()
+          : '',
+      starterTab: normalizeStarterTab(parsed.starterTab),
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveSettings(settings: AppSettings): void {
+  try {
+    localStorage.setItem(KEYS.settings, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota issues on older TV browsers
+  }
+}
+
+export function loadPortals(): StalkerPortal[] {
+  try {
+    const raw = localStorage.getItem(KEYS.portals);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as StalkerPortal[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePortals(portals: StalkerPortal[]): void {
+  try {
+    localStorage.setItem(KEYS.portals, JSON.stringify(portals));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadPlaylists(): M3uPlaylist[] {
+  try {
+    const raw = localStorage.getItem(KEYS.playlists);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as M3uPlaylist[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePlaylists(playlists: M3uPlaylist[]): void {
+  try {
+    localStorage.setItem(KEYS.playlists, JSON.stringify(playlists));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadFavorites(): StalkerFavorite[] {
+  try {
+    const raw = localStorage.getItem(KEYS.favorites);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as StalkerFavorite[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveFavorites(favorites: StalkerFavorite[]): void {
+  try {
+    localStorage.setItem(KEYS.favorites, JSON.stringify(favorites));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadFavoriteCategories(): FavoriteCategory[] {
+  try {
+    const raw = localStorage.getItem(KEYS.favoriteCategories);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as FavoriteCategory[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveFavoriteCategories(categories: FavoriteCategory[]): void {
+  try {
+    localStorage.setItem(KEYS.favoriteCategories, JSON.stringify(categories));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadWatchProgressMap(): Record<string, WatchProgressEntry> {
+  try {
+    const raw = localStorage.getItem(KEYS.watchProgress);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, WatchProgressEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function makeWatchProgressKey(portalId: string, itemId: string, seriesNumber?: number): string {
+  return `${portalId}:${itemId}:${seriesNumber || 0}`;
+}
+
+export function saveWatchProgress(
+  key: string,
+  positionSec: number,
+  durationSec: number
+): void {
+  if (!key || !Number.isFinite(positionSec) || !Number.isFinite(durationSec) || durationSec <= 30) {
+    return;
+  }
+  try {
+    const map = loadWatchProgressMap();
+    const ratio = positionSec / durationSec;
+    if (positionSec < 10 || ratio >= 0.96) {
+      delete map[key];
+    } else {
+      map[key] = {
+        positionSec: Math.floor(positionSec),
+        durationSec: Math.floor(durationSec),
+        updatedAt: Date.now(),
+      };
+    }
+    const keys = Object.keys(map);
+    if (keys.length > MAX_WATCH_PROGRESS_ENTRIES) {
+      keys
+        .sort((a, b) => (map[a]?.updatedAt || 0) - (map[b]?.updatedAt || 0))
+        .slice(0, keys.length - MAX_WATCH_PROGRESS_ENTRIES)
+        .forEach((k) => delete map[k]);
+    }
+    localStorage.setItem(KEYS.watchProgress, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
+  }
+}
+

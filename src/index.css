@@ -1,0 +1,308 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("/fonts/plus_jakarta_sans.ttf") format("truetype");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Unbounded";
+  src: url("/fonts/unbounded.ttf") format("truetype");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Unbounded";
+  src: url("/fonts/unbounded_extrabold.ttf") format("truetype");
+  font-weight: 800;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Cairo";
+  src: url("/fonts/cairo.ttf") format("truetype");
+  font-weight: 400 600;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Cairo";
+  src: url("/fonts/cairo_bold.ttf") format("truetype");
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  --zen-bg: #121212;
+  --zen-bg-rail: #1C1A17;
+  --zen-bg-card: #1E1E1E;
+  --zen-bg-card-focused: #2A2A2A;
+  --zen-bg-card-active: #333333;
+  --zen-bg-dialog: #181715;
+  --zen-border: #2C2C2C;
+  --zen-border-subtle: #2B2823;
+  --zen-border-dialog: #3A352D;
+  --zen-text-primary: #F4F1EA;
+  --zen-text-secondary: #9E9B93;
+  --zen-text-muted: #7A7872;
+  --zen-gold: #D4AF37;
+  --zen-gold-bright: #ECC856;
+  --zen-gold-surface: #262215;
+  --zen-gold-chip: #2B261D;
+  --zen-gold-subtle: rgba(212, 175, 55, 0.11);
+  --zen-gold-glow: rgba(212, 175, 55, 0.25);
+  --zen-bronze: #8C6D33;
+  --zen-danger: #E05353;
+  --zen-danger-surface: #2D1818;
+  --zen-input-bg: #131210;
+  --zen-input-bg-focused: #24211D;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--zen-bg);
+  color: var(--zen-text-primary);
+  font-family: "Plus Jakarta Sans", "Cairo", system-ui, -apple-system, sans-serif;
+  overflow: hidden;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+  font-family: "Unbounded", "Plus Jakarta Sans", sans-serif;
+}
+
+.font-arabic {
+  font-family: "Cairo", "Plus Jakarta Sans", sans-serif;
+}
+
+/* Smooth LG webOS D-pad Focus System (1:1 ZenTV drawables, Chromium 68 compositor-friendly) */
+[data-focusable="true"] {
+  outline: none;
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+[data-focusable="true"][data-focused="true"] {
+  border-color: #ECC856 !important;
+  box-shadow: 0 0 0 2px #ECC856, 0 10px 26px rgba(0, 0, 0, 0.55), 0 0 20px rgba(212, 175, 55, 0.22);
+  transform: scale(1.022);
+  z-index: 20;
+}
+
+/* Distinct unfocused-pill sidebar focus ring (1:1 bg_nav_item_focus_only.xml) */
+[data-focusable="true"][data-nav-item="true"][data-focused="true"] {
+  transform: none;
+  box-shadow: 0 0 0 1.5px rgba(244, 241, 234, 0.38);
+  border-color: rgba(244, 241, 234, 0.38) !important;
+  background-color: rgba(255, 255, 255, 0.04);
+}
+
+[data-focusable="true"][data-nav-item="true"][data-nav-active="true"][data-focused="true"] {
+  border-color: transparent !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/* Custom colored favorite category cards preserve their tint when focused */
+[data-focusable="true"][data-card-variant="custom"][data-focused="true"] {
+  box-shadow: 0 0 0 2.5px var(--fav-focus-border, #FFE88A), 0 12px 28px rgba(0, 0, 0, 0.62);
+  border-color: var(--fav-focus-border, #FFE88A) !important;
+  background-color: var(--fav-focus-bg, #2A251B) !important;
+  transform: scale(1.025);
+}
+
+[data-focusable="true"][data-card-variant="gold"][data-focused="true"] {
+  border-color: #FFE074 !important;
+  box-shadow: 0 0 0 2.5px #FFE074, 0 12px 30px rgba(0, 0, 0, 0.6), 0 0 24px rgba(255, 224, 116, 0.25);
+}
+
+[data-focusable="true"][data-card-variant="live"][data-focused="true"] {
+  border-color: #FF6675 !important;
+  background-color: #661E2B !important;
+  box-shadow: 0 0 0 2.5px #FF6675, 0 12px 30px rgba(0, 0, 0, 0.6), 0 0 22px rgba(229, 72, 86, 0.32);
+}
+
+[data-focusable="true"][data-card-variant="ended"][data-focused="true"] {
+  border-color: #4A4A52 !important;
+  background-color: #212126 !important;
+  box-shadow: 0 0 0 1.5px #4A4A52, 0 8px 20px rgba(0, 0, 0, 0.5);
+}
+
+[data-focusable="true"][data-card-variant="danger"][data-focused="true"] {
+  border-color: #E05353 !important;
+  background-color: #3A1B1B !important;
+  box-shadow: 0 0 0 2px #E05353, 0 8px 22px rgba(0, 0, 0, 0.55);
+}
+
+[data-focusable="true"][data-focused="true"][data-focus-scale="subtle"] {
+  transform: scale(1.012);
+  box-shadow: 0 0 0 2px #ECC856, 0 8px 20px rgba(0, 0, 0, 0.45);
+}
+
+[data-focusable="true"][data-focused="true"][data-focus-scale="none"] {
+  transform: none;
+  box-shadow: 0 0 0 1.5px #ECC856, 0 0 14px var(--zen-gold-glow);
+}
+
+input[data-focusable="true"][data-focused="true"],
+input[data-focusable="true"]:focus,
+textarea[data-focusable="true"][data-focused="true"],
+textarea[data-focusable="true"]:focus {
+  background-color: var(--zen-input-bg-focused);
+  border-color: var(--zen-gold) !important;
+  box-shadow: 0 0 0 1.5px var(--zen-gold), 0 0 12px var(--zen-gold-glow);
+  transform: none;
+}
+
+/* 1:1 bg_card_category_all.xml gold metallic gradient */
+.zen-cat-all {
+  background: linear-gradient(135deg, #5C440C 0%, #846416 50%, #463308 100%);
+  border-color: #E0B947;
+}
+.zen-cat-all[data-focused="true"] {
+  background: linear-gradient(135deg, #7D5E13 0%, #A37D1E 50%, #5E460D 100%) !important;
+  border-color: #FFE88A !important;
+  box-shadow: 0 0 0 2.5px #FFE88A, 0 12px 30px rgba(0, 0, 0, 0.58);
+}
+
+/* Sliding gold active sidebar pill (1:1 bg_nav_sliding_pill.xml) */
+.zen-nav-pill {
+  background-color: rgba(212, 175, 55, 0.11);
+  border: 1.5px solid #D4AF37;
+  border-radius: 11px;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+  will-change: transform;
+}
+
+.zen-nav-pill-focused {
+  box-shadow: 0 0 0 1px rgba(255, 224, 116, 0.45), 0 0 18px rgba(212, 175, 55, 0.24);
+  border-color: #FFE074;
+}
+
+/* Original ZenTV Obsidian Gold dialog shell & icon chip */
+.zen-dialog-shell {
+  background-color: #181715;
+  border: 1px solid #3A352D;
+  border-radius: 18px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+  animation: zenDialogIn 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.zen-icon-chip {
+  background-color: #2B261D;
+  border: 1px solid rgba(212, 175, 55, 0.29);
+  border-radius: 8px;
+}
+
+/* Custom TV scrollbar (subtle Obsidian Gold) */
+.zen-scroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #363228 transparent;
+}
+.zen-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.zen-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.zen-scroll::-webkit-scrollbar-thumb {
+  background-color: #363228;
+  border-radius: 9999px;
+}
+.zen-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--zen-bronze);
+}
+
+.zen-no-scrollbar {
+  scrollbar-width: none;
+}
+.zen-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* ZenMotion compositor-only animations (Chromium 68 friendly) */
+@keyframes zenFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes zenDialogIn {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes zenNavNudge {
+  0% {
+    transform: scale(0.86);
+  }
+  65% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.zen-fade-in {
+  animation: zenFadeIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.zen-nav-icon-nudge {
+  animation: zenNavNudge 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Line-clamp fallback with -webkit- prefix for Chromium 68 */
+.line-clamp-1 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+}
+
+.line-clamp-2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-focusable="true"],
+  .zen-fade-in,
+  .zen-dialog-shell,
+  .zen-nav-pill,
+  .zen-nav-icon-nudge {
+    animation: none !important;
+    transition: none !important;
+  }
+}

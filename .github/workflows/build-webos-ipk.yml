@@ -1,0 +1,196 @@
+name: Build LG webOS IPK
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional GitHub Release tag (leave empty to update the "latest" release)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-webos-ipk-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  build-ipk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Verify required packaging tools
+        run: |
+          for tool in ar tar gzip sha256sum; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "::error::Required system tool missing: $tool"
+              exit 1
+            fi
+          done
+
+      - name: Install npm dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Type-check and run unit tests
+        run: |
+          npm run lint
+          npx --no-install tsx --test src/lib/zentvLogic.test.ts
+
+      - name: Install webOS CLI (@webos-tools/cli)
+        run: |
+          npm install -g --no-audit --no-fund @webos-tools/cli
+          ares-package -V
+
+      - name: Build, validate, package, and verify .ipk
+        run: npm run package:webos
+
+      - name: Prepare release metadata and notes
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          COMMIT_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          APP_ID="$(node -p "JSON.parse(require('fs').readFileSync('webos/appinfo.json','utf8')).id")"
+          APP_VERSION="$(node -p "JSON.parse(require('fs').readFileSync('webos/appinfo.json','utf8')).version")"
+          IPK_NAME="${APP_ID}_${APP_VERSION}_all.ipk"
+          IPK_PATH="webos-build/out/${IPK_NAME}"
+
+          if [ ! -s "$IPK_PATH" ]; then
+            echo "::error::Expected IPK file is missing or empty: $IPK_PATH"
+            exit 1
+          fi
+
+          IPK_COUNT="$(find webos-build/out -maxdepth 1 -name '*.ipk' | wc -l | tr -d ' ')"
+          if [ "$IPK_COUNT" -ne 1 ]; then
+            echo "::error::Expected exactly 1 .ipk file in webos-build/out, found $IPK_COUNT"
+            ls -lh webos-build/out
+            exit 1
+          fi
+
+          IPK_SIZE="$(ls -lh "$IPK_PATH" | awk '{print $5}')"
+          IPK_SHA256="$(sha256sum "$IPK_PATH" | awk '{print $1}')"
+          SHORT_SHA="${COMMIT_SHA:0:7}"
+
+          if [[ "$REF" == refs/tags/v* ]]; then
+            RELEASE_TAG="$REF_NAME"
+            RELEASE_NAME="ZenTV webOS ${RELEASE_TAG}"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_RELEASE_TAG" ]; then
+            RELEASE_TAG="$INPUT_RELEASE_TAG"
+            RELEASE_NAME="ZenTV webOS ${RELEASE_TAG}"
+          else
+            RELEASE_TAG="latest"
+            RELEASE_NAME="ZenTV webOS v${APP_VERSION} (latest)"
+          fi
+
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            IS_PRERELEASE="true"
+            MAKE_LATEST="false"
+          else
+            IS_PRERELEASE="false"
+            MAKE_LATEST="true"
+          fi
+
+          {
+            echo "app_id=${APP_ID}"
+            echo "app_version=${APP_VERSION}"
+            echo "ipk_name=${IPK_NAME}"
+            echo "ipk_path=${IPK_PATH}"
+            echo "ipk_size=${IPK_SIZE}"
+            echo "ipk_sha256=${IPK_SHA256}"
+            echo "release_tag=${RELEASE_TAG}"
+            echo "release_name=${RELEASE_NAME}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+            echo "make_latest=${MAKE_LATEST}"
+          } >> "$GITHUB_OUTPUT"
+
+          cat > webos-build/out/release-notes.md <<EOF
+          ## ZenTV for LG webOS v${APP_VERSION}
+
+          - **Package:** \`${IPK_NAME}\` (${IPK_SIZE})
+          - **App ID:** \`${APP_ID}\`
+          - **Commit:** \`${SHORT_SHA}\`
+          - **SHA-256:** \`${IPK_SHA256}\`
+
+          ### Install on LG webOS TV
+          - **webOS Dev Manager / Homebrew Channel:** Download \`${IPK_NAME}\` and install it directly.
+          - **CLI:** \`ares-install --device <tv-name> ${IPK_NAME}\`
+
+          Built and verified automatically for LG webOS (including webOS 5 / Chromium 68) with bundled \`com.zentv.webos.service\` Luna proxy.
+          EOF
+
+          {
+            echo "### LG webOS IPK Built & Verified"
+            echo ""
+            echo "- **Package:** \`${IPK_NAME}\` (${IPK_SIZE})"
+            echo "- **Version:** \`${APP_VERSION}\`"
+            echo "- **SHA-256:** \`${IPK_SHA256}\`"
+            if [ "$EVENT_NAME" != "pull_request" ]; then
+              echo "- **Release:** \`${RELEASE_TAG}\` (${RELEASE_NAME})"
+            else
+              echo "- **Release:** Skipped on pull request"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          ls -lh "$IPK_PATH"
+
+      - name: Remove stale .ipk assets from rolling latest release
+        if: github.event_name != 'pull_request' && steps.meta.outputs.release_tag == 'latest'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          KEEP_ASSET: ${{ steps.meta.outputs.ipk_name }}
+        run: |
+          if gh release view latest --repo "$REPO" >/dev/null 2>&1; then
+            mapfile -t STALE_ASSETS < <(
+              gh release view latest --repo "$REPO" --json assets --jq '.assets[].name' \
+                | grep -E '\.ipk$' \
+                | grep -vxF "$KEEP_ASSET" || true
+            )
+            for asset in "${STALE_ASSETS[@]}"; do
+              if [ -n "$asset" ]; then
+                echo "Deleting stale asset from latest release: $asset"
+                gh release delete-asset latest "$asset" --repo "$REPO" --yes
+              fi
+            done
+          fi
+
+      - name: Upload .ipk to GitHub Release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.meta.outputs.release_tag }}
+          name: ${{ steps.meta.outputs.release_name }}
+          target_commitish: ${{ github.sha }}
+          body_path: webos-build/out/release-notes.md
+          files: ${{ steps.meta.outputs.ipk_path }}
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          prerelease: ${{ steps.meta.outputs.is_prerelease }}
+          make_latest: ${{ steps.meta.outputs.make_latest }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

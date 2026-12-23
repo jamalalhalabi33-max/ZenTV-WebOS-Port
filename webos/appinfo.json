@@ -1,0 +1,24 @@
+{
+  "id": "com.zentv.webos",
+  "version": "1.0.0",
+  "vendor": "ZenTV",
+  "type": "web",
+  "main": "index.html",
+  "title": "ZenTV",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "splashBackground": "splashBackground.png",
+  "bgColor": "#121212",
+  "iconColor": "#1C1A17",
+  "resolution": "1920x1080",
+  "disableBackHistoryAPI": true,
+  "handlesRelaunch": true,
+  "requiredACG": [],
+  "requiredPermissions": [
+    "internet",
+    "media.operation",
+    "media.query",
+    "time.query"
+  ],
+  "supportGIP": false
+}
