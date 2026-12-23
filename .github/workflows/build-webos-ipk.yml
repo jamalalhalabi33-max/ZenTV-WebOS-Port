@@ -19,7 +19,7 @@ permissions:
 
 concurrency:
   group: build-webos-ipk-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+  cancel-in-progress: false
 
 jobs:
   build-ipk:
@@ -61,6 +61,98 @@ jobs:
         run: |
           npm install -g --no-audit --no-fund @webos-tools/cli
           ares-package -V
+
+      - name: Bump app version (1.0.1..1.0.9 -> 1.1.0..1.1.9)
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const { execFileSync } = require("child_process");
+
+            const appInfoPath = "webos/appinfo.json";
+            const appInfo = JSON.parse(fs.readFileSync(appInfoPath, "utf8"));
+            const semverRe = /^\d+\.\d+\.\d+$/;
+
+            function parseVer(v) {
+              const p = String(v).split(".").map(Number);
+              return p.length === 3 && p.every(Number.isFinite) ? p : null;
+            }
+
+            function compareVer(a, b) {
+              for (let i = 0; i < 3; i++) {
+                if (a[i] !== b[i]) return a[i] - b[i];
+              }
+              return 0;
+            }
+
+            function bumpBase10(ver) {
+              let [major, minor, patch] = ver;
+              patch += 1;
+              if (patch > 9) {
+                patch = 0;
+                minor += 1;
+              }
+              if (minor > 9) {
+                minor = 0;
+                major += 1;
+              }
+              return `${major}.${minor}.${patch}`;
+            }
+
+            const ref = process.env.REF || "";
+            const refName = process.env.REF_NAME || "";
+            const repo = process.env.REPO || "";
+            const appId = appInfo.id;
+
+            // Explicit vX.Y.Z tag push uses that exact version if valid
+            const tagVer = ref.startsWith("refs/tags/v") ? refName.slice(1) : "";
+            let nextVersion;
+            if (semverRe.test(tagVer)) {
+              nextVersion = tagVer;
+              console.log(`Using explicit tag version: ${nextVersion}`);
+            } else {
+              let best = parseVer(appInfo.version) || [1, 0, 0];
+              try {
+                const raw = execFileSync(
+                  "gh",
+                  ["api", "--paginate", `repos/${repo}/releases`, "--jq", ".[] | [.tag_name, .name, ([.assets[]?.name] | join(\",\"))] | @tsv"],
+                  { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }
+                );
+                const escapedId = appId.replace(/\./g, "\\.");
+                const assetRe = new RegExp(`${escapedId}_(\\d+\\.\\d+\\.\\d+)_all\\.ipk`, "g");
+                const tagRe = /^v(\d+\.\d+\.\d+)$/;
+                const nameRe = /v(\d+\.\d+\.\d+)/;
+                for (const line of raw.split(/\r?\n/)) {
+                  if (!line.trim()) continue;
+                  const candidates = [];
+                  for (const m of line.matchAll(assetRe)) candidates.push(m[1]);
+                  const cols = line.split("\t");
+                  const tm = (cols[0] || "").trim().match(tagRe);
+                  if (tm) candidates.push(tm[1]);
+                  const nm = (cols[1] || "").match(nameRe);
+                  if (nm) candidates.push(nm[1]);
+                  for (const c of candidates) {
+                    const parsed = parseVer(c);
+                    if (parsed && compareVer(parsed, best) > 0) {
+                      best = parsed;
+                    }
+                  }
+                }
+              } catch (err) {
+                console.log(`Could not query previous GitHub Releases (using appinfo.json version ${best.join(".")}): ${err.message}`);
+              }
+              nextVersion = bumpBase10(best);
+              console.log(`Auto-bumped version: ${best.join(".")} -> ${nextVersion}`);
+            }
+
+            appInfo.version = nextVersion;
+            fs.writeFileSync(appInfoPath, JSON.stringify(appInfo, null, 2) + "\n", "utf8");
+          '
 
       - name: Build, validate, package, and verify .ipk
         run: npm run package:webos

@@ -273,6 +273,7 @@ function verifyIpkArchive(ipkPath, appInfo) {
     );
     const pkgInfo = JSON.parse(pkgInfoExtract);
     assert(pkgInfo.id === appInfo.id, `packageinfo.json id mismatch (expected ${appInfo.id}, got ${pkgInfo.id})`);
+    assert(pkgInfo.version === appInfo.version, `packageinfo.json version mismatch (expected ${appInfo.version}, got ${pkgInfo.version})`);
     assert(pkgInfo.app === appInfo.id, `packageinfo.json app mismatch (expected ${appInfo.id}, got ${pkgInfo.app})`);
     assert(
       Array.isArray(pkgInfo.services) && pkgInfo.services.includes(SERVICE_ID),
