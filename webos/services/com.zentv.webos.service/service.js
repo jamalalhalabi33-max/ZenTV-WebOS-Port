@@ -21,7 +21,42 @@ const zlib = require('zlib');
 const PROXY_PORT = 17788;
 const REQUEST_TIMEOUT_MS = 18000;
 const SESSION_TTL_MS = 60 * 60 * 1000;
-const LINK_REFRESH_COOLDOWN_MS = 10000;
+const LINK_REFRESH_COOLDOWN_MS = 2000;
+
+function isTokenExpiredStatus(status) {
+  return status === 401 || status === 403 || status === 404 || status === 410 || status === 458;
+}
+
+function applyFreshTokenParams(targetUrl, freshUrl) {
+  try {
+    const t = urlMod.parse(targetUrl, true);
+    const f = urlMod.parse(freshUrl, true);
+    if (!t.hostname || !f.hostname || !sameRootDomain(t.hostname, f.hostname)) return targetUrl;
+    const tokenKeys = {
+      token: true, play_token: true, sig: true, signature: true,
+      exp: true, expires: true, key: true, hash: true, md5: true,
+      st: true, e: true, h: true, auth: true, t: true,
+    };
+    const nextQuery = Object.assign({}, t.query || {});
+    let changed = false;
+    const freshQuery = f.query || {};
+    Object.keys(freshQuery).forEach(function (k) {
+      const lk = k.toLowerCase();
+      if (tokenKeys[lk] || Object.prototype.hasOwnProperty.call(nextQuery, k)) {
+        if (String(nextQuery[k]) !== String(freshQuery[k])) {
+          nextQuery[k] = freshQuery[k];
+          changed = true;
+        }
+      }
+    });
+    if (!changed) return targetUrl;
+    delete t.search;
+    t.query = nextQuery;
+    return urlMod.format(t);
+  } catch (_e) {
+    return targetUrl;
+  }
+}
 
 const STB_PROFILES = {
   MAG420: {
@@ -701,20 +736,28 @@ function rewriteM3u8(text, baseUrl, subPrefix, segPrefix) {
 }
 
 function refreshSessionLink(session) {
-  if (Date.now() - session.lastRefreshedAt < LINK_REFRESH_COOLDOWN_MS) {
+  if (session.refreshPromise) {
+    return session.refreshPromise;
+  }
+  if (session.lastLinkRefreshedAt > 0 && Date.now() - session.lastLinkRefreshedAt < LINK_REFRESH_COOLDOWN_MS) {
     return Promise.resolve(false);
   }
-  return createStreamLink(session.portal, session.mediaType, session.cmd, session.seriesNumber, session.streamId, session.hlsMode)
+  session.refreshPromise = createStreamLink(session.portal, session.mediaType, session.cmd, session.seriesNumber, session.streamId, session.hlsMode)
     .then(function (linkRes) {
       return resolveBestStream(linkRes.url, linkRes.portal, session.mediaType, session.hlsMode).then(function (best) {
         session.portal = linkRes.portal;
         session.upstreamUrl = best.url;
         session.streamKind = best.streamKind;
-        session.lastRefreshedAt = Date.now();
+        session.lastLinkRefreshedAt = Date.now();
         return true;
       });
     })
-    .catch(function () { return false; });
+    .catch(function () { return false; })
+    .then(function (result) {
+      session.refreshPromise = null;
+      return result;
+    });
+  return session.refreshPromise;
 }
 
 function sendJson(res, status, obj) {
@@ -939,7 +982,9 @@ function startProxyServer(onReady) {
               hlsMode: hlsMode,
               upstreamUrl: best.url,
               streamKind: best.streamKind,
-              lastRefreshedAt: Date.now(),
+              lastActivityAt: Date.now(),
+              lastLinkRefreshedAt: 0,
+              refreshPromise: null,
               watchdogTimer: null,
             };
             if (stalkerhek) {
@@ -948,9 +993,15 @@ function startProxyServer(onReady) {
                 if (!p || !p.endpointUrl || !p.lastToken) return;
                 const u = p.endpointUrl + '?action=get_events&event_active_id=0&init=0&type=watchdog&cur_play_type=1&JsHttpRequest=1-xml';
                 rawRequest(u, buildPortalHeaders(p, p.lastToken), 6000, 2)
-                  .then(function (o) { o.res.resume(); })
+                  .then(function (o) {
+                    const st = o.res.statusCode;
+                    o.res.resume();
+                    if (st === 401 || st === 403 || st === 458) {
+                      refreshSessionLink(session);
+                    }
+                  })
                   .catch(function () {});
-              }, 25000);
+              }, 15000);
             }
             sessions.set(sid, session);
             const playPath = best.streamKind === 'hls'
@@ -1012,10 +1063,18 @@ function startProxyServer(onReady) {
       if (!target) return sendCorsText(res, 400, 'Missing url');
       return fetchText(target, buildTargetMediaHeaders(s, target, null), 20000)
         .then(function (out) {
-          if ((out.status < 200 || out.status >= 300 || !isValidM3u8(out.text)) && isIndex) {
+          const invalid = out.status < 200 || out.status >= 300 || !isValidM3u8(out.text);
+          if (invalid && (isIndex || isTokenExpiredStatus(out.status) || !isValidM3u8(out.text))) {
             return refreshSessionLink(s).then(function (ok) {
               if (!ok) return out;
-              return fetchText(s.upstreamUrl, buildTargetMediaHeaders(s, s.upstreamUrl, null), 20000);
+              const retryTarget = isIndex ? s.upstreamUrl : applyFreshTokenParams(target, s.upstreamUrl);
+              return fetchText(retryTarget, buildTargetMediaHeaders(s, retryTarget, null), 20000)
+                .then(function (retryOut) {
+                  if (!isIndex && (retryOut.status < 200 || retryOut.status >= 300 || !isValidM3u8(retryOut.text))) {
+                    return fetchText(s.upstreamUrl, buildTargetMediaHeaders(s, s.upstreamUrl, null), 20000);
+                  }
+                  return retryOut;
+                });
             });
           }
           return out;
@@ -1031,7 +1090,7 @@ function startProxyServer(onReady) {
             origin + '/api/stalkerhek/live/' + s.id + '/sub?url=',
             origin + '/api/stalkerhek/live/' + s.id + '/seg?url='
           );
-          s.lastRefreshedAt = Date.now();
+          s.lastActivityAt = Date.now();
           res.writeHead(200, {
             'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
             'Cache-Control': 'no-store',
@@ -1055,16 +1114,18 @@ function startProxyServer(onReady) {
       }
       return openMedia(target)
         .then(function (out) {
-          if (forceSession && (out.res.statusCode === 401 || out.res.statusCode === 403 || out.res.statusCode === 404 || out.res.statusCode === 410)) {
-            out.res.resume();
+          if (isTokenExpiredStatus(out.res.statusCode)) {
             return refreshSessionLink(s).then(function (ok) {
-              return ok ? openMedia(s.upstreamUrl) : out;
+              const retryUrl = forceSession ? s.upstreamUrl : applyFreshTokenParams(target, s.upstreamUrl);
+              if (!ok && retryUrl === target) return out;
+              out.res.resume();
+              return openMedia(retryUrl);
             });
           }
           return out;
         })
         .then(function (out) {
-          s.lastRefreshedAt = Date.now();
+          s.lastActivityAt = Date.now();
           const respHeaders = { 'Access-Control-Allow-Origin': '*' };
           ['content-type', 'content-length', 'content-range', 'accept-ranges'].forEach(function (k) {
             if (out.res.headers[k]) respHeaders[k] = out.res.headers[k];
@@ -2097,7 +2158,7 @@ function annotateBeinMatchesWebOs(matches) {
 setInterval(function () {
   const now = Date.now();
   sessions.forEach(function (s, id) {
-    if (now - s.lastRefreshedAt > SESSION_TTL_MS) {
+    if (now - (s.lastActivityAt || 0) > SESSION_TTL_MS) {
       if (s.watchdogTimer) clearInterval(s.watchdogTimer);
       sessions.delete(id);
     }

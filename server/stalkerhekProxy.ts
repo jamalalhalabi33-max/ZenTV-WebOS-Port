@@ -22,7 +22,9 @@ export interface StalkerHekSession {
   upstreamUrl: string;
   streamKind: 'hls' | 'mpegts' | 'file';
   hlsStrategy: string;
-  lastRefreshedAt: number;
+  lastActivityAt: number;
+  lastLinkRefreshedAt: number;
+  refreshPromise?: Promise<boolean>;
   watchdogTimer?: NodeJS.Timeout;
   createdAt: number;
 }
@@ -30,12 +32,50 @@ export interface StalkerHekSession {
 const sessions = new Map<string, StalkerHekSession>();
 const hostStrategyCache = new Map<string, string>();
 const SESSION_TTL_MS = 1000 * 60 * 60; // 1 hour idle cleanup
-const LINK_REFRESH_COOLDOWN_MS = 10_000;
+const LINK_REFRESH_COOLDOWN_MS = 2_000;
+const TOKEN_EXPIRED_STATUSES = new Set([401, 403, 404, 410, 458]);
+
+export function applyFreshTokenParams(targetUrl: string, freshUrl: string): string {
+  try {
+    const target = new URL(targetUrl);
+    const fresh = new URL(freshUrl);
+    if (!sameRootDomain(target.hostname, fresh.hostname)) return targetUrl;
+    const tokenKeys = new Set([
+      'token',
+      'play_token',
+      'sig',
+      'signature',
+      'exp',
+      'expires',
+      'key',
+      'hash',
+      'md5',
+      'st',
+      'e',
+      'h',
+      'auth',
+      't',
+    ]);
+    let changed = false;
+    fresh.searchParams.forEach((value, key) => {
+      const lk = key.toLowerCase();
+      if (tokenKeys.has(lk) || target.searchParams.has(key)) {
+        if (target.searchParams.get(key) !== value) {
+          target.searchParams.set(key, value);
+          changed = true;
+        }
+      }
+    });
+    return changed ? target.toString() : targetUrl;
+  } catch {
+    return targetUrl;
+  }
+}
 
 function cleanupExpiredSessions() {
   const now = Date.now();
   for (const [id, session] of sessions.entries()) {
-    if (now - session.lastRefreshedAt > SESSION_TTL_MS) {
+    if (now - session.lastActivityAt > SESSION_TTL_MS) {
       if (session.watchdogTimer) clearInterval(session.watchdogTimer);
       sessions.delete(id);
     }
@@ -427,15 +467,21 @@ export async function createStalkerHekSession(params: {
     upstreamUrl: resolved.url,
     streamKind: resolved.streamKind,
     hlsStrategy: resolved.strategy,
-    lastRefreshedAt: Date.now(),
+    lastActivityAt: Date.now(),
+    lastLinkRefreshedAt: 0,
     createdAt: Date.now(),
   };
 
   if (params.stalkerhekEnabled) {
-    // Active watchdog heartbeat every 25s using latest session.portal token
+    // Active watchdog heartbeat every 15s using latest session.portal token;
+    // proactively refreshes the stream link/token if the portal rejects the heartbeat.
     session.watchdogTimer = setInterval(() => {
-      void sendWatchdogHeartbeat(session.portal);
-    }, 25_000);
+      void sendWatchdogHeartbeat(session.portal).then((status) => {
+        if (status !== null && (status === 401 || status === 403 || status === 458)) {
+          void refreshSessionLinkIfNeeded(session);
+        }
+      });
+    }, 15_000);
     session.watchdogTimer.unref?.();
   }
 
@@ -464,28 +510,36 @@ export function getStalkerHekStats() {
 }
 
 async function refreshSessionLinkIfNeeded(session: StalkerHekSession): Promise<boolean> {
-  if (Date.now() - session.lastRefreshedAt < LINK_REFRESH_COOLDOWN_MS) {
+  if (session.refreshPromise) {
+    return session.refreshPromise;
+  }
+  if (session.lastLinkRefreshedAt > 0 && Date.now() - session.lastLinkRefreshedAt < LINK_REFRESH_COOLDOWN_MS) {
     return false;
   }
-  try {
-    const { url, portal } = await createStreamLink({
-      portal: session.portal,
-      mediaType: session.mediaType,
-      cmd: session.cmd,
-      seriesNumber: session.seriesNumber,
-      streamId: session.streamId,
-      preferM3u8: session.hlsMode,
-    });
-    const resolved = await resolveBestStreamUrl(url, portal, session.mediaType, session.hlsMode);
-    session.portal = portal;
-    session.upstreamUrl = resolved.url;
-    session.streamKind = resolved.streamKind;
-    session.hlsStrategy = resolved.strategy;
-    session.lastRefreshedAt = Date.now();
-    return true;
-  } catch {
-    return false;
-  }
+  session.refreshPromise = (async () => {
+    try {
+      const { url, portal } = await createStreamLink({
+        portal: session.portal,
+        mediaType: session.mediaType,
+        cmd: session.cmd,
+        seriesNumber: session.seriesNumber,
+        streamId: session.streamId,
+        preferM3u8: session.hlsMode,
+      });
+      const resolved = await resolveBestStreamUrl(url, portal, session.mediaType, session.hlsMode);
+      session.portal = portal;
+      session.upstreamUrl = resolved.url;
+      session.streamKind = resolved.streamKind;
+      session.hlsStrategy = resolved.strategy;
+      session.lastLinkRefreshedAt = Date.now();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      session.refreshPromise = undefined;
+    }
+  })();
+  return session.refreshPromise;
 }
 
 function getBasePrefix(req: Request, sessionId: string): { sub: string; seg: string } {
@@ -517,7 +571,7 @@ export async function handleIndexPlaylist(req: Request, res: Response): Promise<
     }
     if (!result.response.ok || !isValidM3u8Text(text)) {
       const shouldRefresh =
-        [401, 403, 404, 410].includes(result.response.status) || !isValidM3u8Text(text);
+        TOKEN_EXPIRED_STATUSES.has(result.response.status) || !isValidM3u8Text(text);
       if (shouldRefresh) {
         const refreshed = await refreshSessionLinkIfNeeded(session);
         if (refreshed) {
@@ -541,7 +595,7 @@ export async function handleIndexPlaylist(req: Request, res: Response): Promise<
     return;
   }
 
-  session.lastRefreshedAt = Date.now();
+  session.lastActivityAt = Date.now();
   const { sub, seg } = getBasePrefix(req, session.id);
   const rewritten = rewriteM3u8Playlist(text, result.finalUrl, sub, seg);
 
@@ -591,20 +645,41 @@ export async function handleSubPlaylist(req: Request, res: Response): Promise<vo
   }
 
   try {
-    const { response, finalUrl } = await fetchWithSafeRedirects(
+    let { response, finalUrl } = await fetchWithSafeRedirects(
       targetUrl,
       buildMediaHeadersForTarget(session, targetUrl)
     );
+    let text = response.ok ? await response.text() : '';
+    if (!response.ok || !isValidM3u8Text(text)) {
+      const shouldRefresh = TOKEN_EXPIRED_STATUSES.has(response.status) || !isValidM3u8Text(text);
+      if (shouldRefresh) {
+        const refreshed = await refreshSessionLinkIfNeeded(session);
+        if (refreshed) {
+          const retryTarget = applyFreshTokenParams(targetUrl, session.upstreamUrl);
+          ({ response, finalUrl } = await fetchWithSafeRedirects(
+            retryTarget,
+            buildMediaHeadersForTarget(session, retryTarget)
+          ));
+          text = response.ok ? await response.text() : '';
+          if (!response.ok || !isValidM3u8Text(text)) {
+            ({ response, finalUrl } = await fetchWithSafeRedirects(
+              session.upstreamUrl,
+              buildMediaHeadersForTarget(session, session.upstreamUrl)
+            ));
+            text = response.ok ? await response.text() : '';
+          }
+        }
+      }
+    }
     if (!response.ok) {
       res.status(response.status).send('Upstream sub-playlist error');
       return;
     }
-    const text = await response.text();
     if (!isValidM3u8Text(text)) {
       res.status(502).send('Upstream returned invalid sub-playlist');
       return;
     }
-    session.lastRefreshedAt = Date.now();
+    session.lastActivityAt = Date.now();
     const { sub, seg } = getBasePrefix(req, session.id);
     const rewritten = rewriteM3u8Playlist(text, finalUrl, sub, seg);
 
@@ -641,12 +716,15 @@ export async function handleMediaProxy(req: Request, res: Response, forceSession
       extraHeaders,
       30_000
     );
-    if (forceSessionUrl && [401, 403, 404, 410].includes(response.status)) {
+    if (TOKEN_EXPIRED_STATUSES.has(response.status)) {
       const refreshed = await refreshSessionLinkIfNeeded(session);
-      if (refreshed) {
+      const retryUrl = forceSessionUrl
+        ? session.upstreamUrl
+        : applyFreshTokenParams(targetUrl, session.upstreamUrl);
+      if (refreshed || retryUrl !== targetUrl) {
         ({ response } = await fetchWithSafeRedirects(
-          session.upstreamUrl,
-          buildMediaHeadersForTarget(session, session.upstreamUrl),
+          retryUrl,
+          buildMediaHeadersForTarget(session, retryUrl),
           extraHeaders,
           30_000
         ));
@@ -658,7 +736,7 @@ export async function handleMediaProxy(req: Request, res: Response, forceSession
       return;
     }
 
-    session.lastRefreshedAt = Date.now();
+    session.lastActivityAt = Date.now();
     res.status(response.status);
     res.setHeader('Access-Control-Allow-Origin', '*');
     const contentType = response.headers.get('content-type');
