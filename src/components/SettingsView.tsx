@@ -61,7 +61,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <h2 className="mb-2 px-1 text-[0.65rem] font-semibold uppercase tracking-wider text-[#9E9B93]">
           General
         </h2>
-        <div className="divide-y divide-[#2B2823] overflow-hidden rounded-[0.95rem] border border-[#2B2823] bg-[#1A1916]">
+        <div className="divide-y divide-[#2B2823] rounded-[0.95rem] border border-[#2B2823] bg-[#1A1916]">
           {/* Start screen */}
           <button
             type="button"
@@ -70,7 +70,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             data-focus-default="true"
             data-focus-scale="subtle"
             onClick={() => setStarterModalOpen(true)}
-            className="flex w-full items-center justify-between gap-4 px-5 py-3.5 text-left transition-colors hover:bg-[#22201C]"
+            className="relative flex w-full items-center justify-between gap-4 rounded-t-[0.95rem] px-5 py-3.5 text-left transition-colors hover:bg-[#22201C]"
           >
             <div className="flex min-w-0 items-center gap-3.5">
               <div className="zen-icon-chip flex h-[2.3rem] w-[2.3rem] shrink-0 items-center justify-center text-[#D4AF37]">
@@ -139,7 +139,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             data-focusable="true"
             data-focus-scale="subtle"
             onClick={() => update({ stalkerhekEnabled: !settings.stalkerhekEnabled })}
-            className="flex w-full items-center justify-between gap-4 px-5 py-3.5 text-left transition-colors hover:bg-[#22201C]"
+            className="relative flex w-full items-center justify-between gap-4 rounded-b-[0.95rem] px-5 py-3.5 text-left transition-colors hover:bg-[#22201C]"
           >
             <div className="flex min-w-0 items-center gap-3.5">
               <div className="zen-icon-chip flex h-[2.3rem] w-[2.3rem] shrink-0 items-center justify-center text-[#D4AF37]">

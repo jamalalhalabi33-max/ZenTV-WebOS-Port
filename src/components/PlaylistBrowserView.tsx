@@ -50,27 +50,27 @@ const GroupCard: React.FC<{
     data-focus-default={isDefault ? 'true' : undefined}
     data-card-variant={isAll ? 'gold' : undefined}
     onClick={onOpen}
-    className={`flex h-[4.75rem] w-full items-center gap-3.5 rounded-[18px] border px-4 py-3 text-left ${
+    className={`flex h-[4.6rem] w-full items-center gap-3 rounded-[0.9rem] border px-3.5 py-3 text-left ${
       isAll ? 'zen-cat-all' : 'border-[#2C2C2C] bg-[#1E1E1E]'
     }`}
   >
     <div
-      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+      className={`flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center rounded-[0.55rem] ${
         isAll ? 'bg-[#141311]/55 text-[#FFE88A]' : 'bg-[#141311] text-[#D4AF37]'
       }`}
     >
-      {isAll ? <Tv className="h-4 w-4" strokeWidth={2} /> : <Folder className="h-4 w-4" />}
+      {isAll ? <Tv className="h-[1rem] w-[1rem]" strokeWidth={2} /> : <Folder className="h-[1rem] w-[1rem]" />}
     </div>
     <div className="min-w-0 flex-1">
       <div
-        className={`font-arabic truncate text-sm font-bold ${
+        className={`font-arabic truncate text-[0.78rem] font-bold ${
           isAll ? 'text-[#FFF7DE]' : 'text-[#F4F1EA]'
         }`}
       >
         {title}
       </div>
       <div
-        className={`mt-0.5 text-[11px] tabular-nums ${
+        className={`mt-0.5 text-[0.62rem] tabular-nums ${
           isAll ? 'text-[#F4E3AE]' : 'text-[#9E9B93]'
         }`}
       >
@@ -98,25 +98,25 @@ const M3uChannelCard: React.FC<{
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
       {...handlers}
-      className={`relative flex h-[12.25rem] w-full flex-col rounded-[20px] border p-3.5 text-left ${
+      className={`relative flex h-[11.75rem] w-full flex-col rounded-[0.95rem] border p-3 text-left ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
-      <div className="mb-2.5 flex h-24 w-full shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-[#141311] p-3">
+      <div className="mb-2.5 flex h-[5.75rem] w-full shrink-0 items-center justify-center overflow-hidden rounded-[0.75rem] bg-[#141311] p-2.5">
         <MediaImage src={imgUrl} alt={item.name} mediaType="itv" fit="contain" />
       </div>
-      <div className="font-arabic line-clamp-2 min-h-[2.4rem] text-center text-sm font-bold leading-snug text-[#F4F1EA]">
+      <div className="font-arabic line-clamp-2 min-h-[2.15rem] text-center text-[0.76rem] font-bold leading-snug text-[#F4F1EA]">
         {item.name}
       </div>
-      <div className="mt-auto truncate pt-1 text-center text-[11px] text-[#7A7872]">
+      <div className="mt-auto truncate pt-1 text-center text-[0.62rem] text-[#7A7872]">
         {item.categoryId || 'Live TV'}
       </div>
       {isFav && (
         <span
           aria-hidden="true"
-          className="absolute right-3 top-3 flex h-6 w-6 items-center justify-center rounded-full bg-[#121212]/85"
+          className="absolute right-2.5 top-2.5 flex h-[1.45rem] w-[1.45rem] items-center justify-center rounded-full bg-[#121212]/85"
         >
-          <Star className="h-3.5 w-3.5 fill-[#D4AF37] text-[#D4AF37]" />
+          <Star className="h-[0.8rem] w-[0.8rem] fill-[#D4AF37] text-[#D4AF37]" />
         </span>
       )}
     </button>
@@ -200,16 +200,22 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
     return () => window.removeEventListener('zentv:step-back', onStepBack);
   }, [activeGroup, handleHeaderBack]);
 
-  const isFavItem = useCallback(
-    (item: StalkerMediaItem) =>
-      favorites.some((f) => f.portalId === playlist.id && f.item.id === item.id),
-    [favorites, playlist.id]
-  );
+  const favItemIds = useMemo(() => {
+    const set = new Set<string>();
+    for (let i = 0; i < favorites.length; i++) {
+      const f = favorites[i];
+      if (f.portalId === playlist.id) {
+        set.add(f.item.id);
+      }
+    }
+    return set;
+  }, [favorites, playlist.id]);
 
   const groupCounts = useMemo(() => {
     const map = new Map<string, number>();
-    for (const e of entries) {
-      map.set(e.groupTitle, (map.get(e.groupTitle) || 0) + 1);
+    for (let i = 0; i < entries.length; i++) {
+      const g = entries[i].groupTitle;
+      map.set(g, (map.get(g) || 0) + 1);
     }
     return map;
   }, [entries]);
@@ -240,23 +246,23 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
 
   return (
     <div className="zen-fade-in flex h-full flex-col overflow-hidden">
-      <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[#2B2823] px-8 py-5">
-        <div className="flex min-w-0 items-center gap-4">
+      <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[#2B2823] px-8 py-4">
+        <div className="flex min-w-0 items-center gap-3.5">
           <button
             type="button"
             data-focusable="true"
             data-focus-scale="subtle"
             onClick={handleHeaderBack}
             aria-label="Back"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#2C2C2C] bg-[#1C1A17] text-[#F4F1EA]"
+            className="flex h-[2.6rem] w-[2.6rem] shrink-0 items-center justify-center rounded-[0.75rem] border border-[#2C2C2C] bg-[#1C1A17] text-[#F4F1EA]"
           >
-            <ArrowLeft className="h-5 w-5" />
+            <ArrowLeft className="h-[1.15rem] w-[1.15rem]" />
           </button>
           <div className="min-w-0">
-            <h1 className="font-arabic truncate font-display text-2xl font-bold text-[#F4F1EA]">
+            <h1 className="font-arabic truncate font-display text-[1.35rem] font-bold text-[#F4F1EA]">
               {heading}
             </h1>
-            <div className="mt-0.5 flex items-center gap-2 text-xs text-[#9E9B93]">
+            <div className="mt-0.5 flex items-center gap-2 text-[0.68rem] text-[#9E9B93]">
               <span>M3U Playlist</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">
@@ -271,32 +277,32 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
           data-focusable="true"
           data-focus-scale="subtle"
           onClick={() => void loadPlaylist(true)}
-          className="flex shrink-0 items-center gap-2 rounded-xl border border-[#2C2C2C] bg-[#1C1A17] px-4 py-2.5 text-sm font-medium text-[#F4F1EA]"
+          className="flex h-[2.55rem] shrink-0 items-center gap-2 rounded-[0.75rem] border border-[#2C2C2C] bg-[#1C1A17] px-4 text-[0.78rem] font-semibold text-[#F4F1EA]"
         >
-          <RefreshCw className={`h-4 w-4 text-[#D4AF37] ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`h-[0.95rem] w-[0.95rem] text-[#D4AF37] ${loading ? 'animate-spin' : ''}`} />
           <span>Refresh</span>
         </button>
       </div>
 
-      <div ref={scrollRef} className="zen-scroll flex-1 px-8 py-6">
+      <div ref={scrollRef} className="zen-scroll min-h-0 flex-1 px-8 py-5">
         {error && (
-          <div className="mb-6 rounded-2xl border border-[#E05353]/40 bg-[#2D1818] px-5 py-4 text-sm text-[#F4B4B4]">
+          <div className="mb-5 rounded-[0.9rem] border border-[#E05353]/40 bg-[#2D1818] px-5 py-4 text-[0.78rem] text-[#F4B4B4]">
             {error}
           </div>
         )}
 
         {loading && entries.length === 0 ? (
-          <div className="flex h-64 flex-col items-center justify-center gap-3 text-[#9E9B93]">
-            <Loader2 className="h-8 w-8 animate-spin text-[#D4AF37]" />
-            <span className="text-sm">Loading playlist…</span>
+          <div className="flex h-[15rem] flex-col items-center justify-center gap-3 text-[#9E9B93]">
+            <Loader2 className="h-[2rem] w-[2rem] animate-spin text-[#D4AF37]" />
+            <span className="text-[0.82rem]">Loading playlist…</span>
           </div>
         ) : activeGroup === null ? (
           <VirtualGrid
             items={visibleGroupItems}
-            rowHeightRem={4.75}
-            gapRem={0.875}
+            rowHeightRem={4.6}
+            gapRem={0.85}
             scrollContainerRef={scrollRef}
-            getColumns={(w) => (w >= 1000 ? 3 : w >= 640 ? 2 : 1)}
+            getColumns={(w) => (w >= 980 ? 3 : w >= 620 ? 2 : 1)}
             getItemKey={(g) => g.key}
             getFocusKey={(g) => `m3ugrp:${g.key}`}
             initialFocusKey={recallFocus(`m3u:${playlist.id}:groups`)}
@@ -316,32 +322,35 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
             )}
           />
         ) : visibleEntries.length === 0 ? (
-          <div className="flex h-56 flex-col items-center justify-center rounded-2xl border border-[#2B2823] bg-[#1C1A17] text-center">
-            <p className="text-base font-semibold text-[#F4F1EA]">No channels found</p>
+          <div className="flex h-[14rem] flex-col items-center justify-center rounded-[1rem] border border-[#2B2823] bg-[#1C1A17] text-center">
+            <p className="text-[0.95rem] font-semibold text-[#F4F1EA]">No channels found</p>
           </div>
         ) : (
           <VirtualGrid
             items={visibleEntries}
-            rowHeightRem={12.25}
-            gapRem={1}
+            rowHeightRem={11.75}
+            gapRem={0.95}
             scrollContainerRef={scrollRef}
-            getColumns={(w) => (w >= 1000 ? 4 : w >= 720 ? 3 : 2)}
+            getColumns={(w) => (w >= 980 ? 4 : w >= 700 ? 3 : 2)}
             getItemKey={(entry) => entry.id}
+            getFocusKey={(entry) => `m3uitem:${entry.id}`}
+            initialFocusKey={recallFocus(`m3u:${playlist.id}:items:${activeGroup}`)}
             renderItem={(entry, idx) => {
               const item = entryToMediaItem(playlist.id, entry);
               return (
                 <M3uChannelCard
                   item={item}
                   imgUrl={getProxiedImageUrl(item.logoUrl)}
-                  isFav={isFavItem(item)}
+                  isFav={favItemIds.has(item.id)}
                   focusKey={`m3uitem:${item.id}`}
                   isDefault={idx === 0}
-                  onOpen={() =>
+                  onOpen={() => {
+                    rememberFocus(`m3u:${playlist.id}:items:${activeGroup}`, `m3uitem:${item.id}`);
                     onPlayItem(
                       item,
                       visibleEntries.slice(Math.max(0, idx - 50), idx + 150).map((e) => entryToMediaItem(playlist.id, e))
-                    )
-                  }
+                    );
+                  }}
                   onLongPress={() => onToggleFavorite(item)}
                 />
               );

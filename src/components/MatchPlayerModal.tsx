@@ -19,7 +19,15 @@ import type {
   SportMatch,
 } from '../types';
 import { destroyMatchSession } from '../lib/api';
-import { focusFirstInScope, isBackEvent, WEBOS_KEYCODES } from '../lib/dpad';
+import {
+  focusFirstInScope,
+  getDirectionFromEvent,
+  handleGlobalOkKey,
+  isBackEvent,
+  isOkEvent,
+  moveSpatialFocus,
+  WEBOS_KEYCODES,
+} from '../lib/dpad';
 import { exitFullscreenSafe, getFullscreenElement, requestFullscreenSafe } from '../lib/fullscreen';
 import { isWebOsRuntime } from '../lib/storage';
 import { buildLgMediaSourceCandidates } from '../lib/webosMedia';
@@ -334,25 +342,56 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
         video.muted = false;
         setIsMuted(false);
       }
-      scheduleHideControls();
       if (e.keyCode === WEBOS_KEYCODES.PLAY || e.keyCode === WEBOS_KEYCODES.PAUSE || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        scheduleHideControls();
         if (!video) return;
         if (video.paused) void video.play().catch(() => {});
         else video.pause();
+        return;
       }
+
+      const dir = getDirectionFromEvent(e);
+      if (controlsVisible || error || serverMenuOpen) {
+        if (dir) {
+          e.preventDefault();
+          e.stopPropagation();
+          moveSpatialFocus(dir);
+          if (!error) scheduleHideControls();
+          return;
+        }
+        if (handleGlobalOkKey(e)) {
+          e.stopPropagation();
+          if (!error) scheduleHideControls();
+          return;
+        }
+      } else if (dir || isOkEvent(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        scheduleHideControls();
+        return;
+      }
+
+      scheduleHideControls();
     };
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [scheduleHideControls, serverMenuOpen, onClose, useEmbedOnly]);
+  }, [scheduleHideControls, serverMenuOpen, onClose, useEmbedOnly, controlsVisible, error]);
 
   useEffect(() => {
-    if (controlsVisible) {
-      window.setTimeout(() => focusFirstInScope('[data-player-primary="true"]'), 40);
+    if (error) {
+      const id = window.setTimeout(() => focusFirstInScope('[data-player-retry="true"]'), 40);
+      return () => window.clearTimeout(id);
     }
-  }, [controlsVisible]);
+    if (controlsVisible && !useEmbedOnly) {
+      const id = window.setTimeout(() => focusFirstInScope('[data-player-primary="true"]'), 40);
+      return () => window.clearTimeout(id);
+    }
+  }, [controlsVisible, error, useEmbedOnly]);
 
   const togglePlay = () => {
     const video = videoRef.current;
@@ -447,10 +486,10 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
 
       {(loading || buffering) && !error && (
         <div className="pointer-events-none fixed inset-0 flex flex-col items-center justify-center gap-4 bg-black/30">
-          <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-[#D4AF37]/30 bg-[#181612]/90">
-            <Loader2 className="h-8 w-8 animate-spin text-[#D4AF37]" />
+          <div className="flex h-[4.2rem] w-[4.2rem] items-center justify-center rounded-[1rem] border border-[#D4AF37]/30 bg-[#181612]/90">
+            <Loader2 className="h-[2rem] w-[2rem] animate-spin text-[#D4AF37]" />
           </div>
-          <p className="text-sm font-semibold text-[#F4F1EA]">
+          <p className="text-[0.82rem] font-semibold text-[#F4F1EA]">
             {loading ? 'Loading…' : 'Buffering…'}
           </p>
         </div>
@@ -458,20 +497,21 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
 
       {error && (
         <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/80 p-8">
-          <div className="w-full max-w-md rounded-2xl border border-[#2B2823] bg-[#191714] p-7 text-center shadow-2xl">
-            <p className="font-display text-lg font-semibold text-[#F4F1EA]">{error}</p>
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+          <div className="zen-dialog-shell w-full max-w-[30rem] p-6 text-center">
+            <p className="font-display text-[1.08rem] font-semibold text-[#F4F1EA]">{error}</p>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
               <button
                 type="button"
                 data-focusable="true"
+                data-player-retry="true"
                 data-focus-scale="subtle"
                 onClick={() => {
                   setMirrorIdx(0);
                   setAttemptSeq((n) => n + 1);
                 }}
-                className="flex items-center gap-2 rounded-xl border border-[#D4AF37] bg-[#D4AF37] px-5 py-2.5 text-sm font-bold text-[#121212]"
+                className="flex items-center gap-2 rounded-[0.65rem] border border-[#D4AF37] bg-[#D4AF37] px-5 py-2.5 text-[0.78rem] font-bold text-[#121212]"
               >
-                <RefreshCw className="h-4 w-4" />
+                <RefreshCw className="h-[0.95rem] w-[0.95rem]" />
                 Retry
               </button>
               {servers.length > 1 && (
@@ -484,9 +524,9 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
                     setMirrorIdx(0);
                     setError(null);
                   }}
-                  className="flex items-center gap-2 rounded-xl border border-[#2C2C2C] bg-[#1E1E1E] px-5 py-2.5 text-sm font-medium text-[#F4F1EA]"
+                  className="flex items-center gap-2 rounded-[0.65rem] border border-[#2C2C2C] bg-[#1E1E1E] px-5 py-2.5 text-[0.78rem] font-medium text-[#F4F1EA]"
                 >
-                  <Server className="h-4 w-4 text-[#D4AF37]" />
+                  <Server className="h-[0.95rem] w-[0.95rem] text-[#D4AF37]" />
                   Next Server
                 </button>
               )}
@@ -495,12 +535,12 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
                 data-focusable="true"
                 data-focus-scale="subtle"
                 onClick={handleEngineSwap}
-                className="flex items-center gap-2 rounded-xl border border-[#2C2C2C] bg-[#1E1E1E] px-5 py-2.5 text-sm font-medium text-[#F4F1EA]"
+                className="flex items-center gap-2 rounded-[0.65rem] border border-[#2C2C2C] bg-[#1E1E1E] px-5 py-2.5 text-[0.78rem] font-medium text-[#F4F1EA]"
               >
                 {activeEngine === 'web' ? (
-                  <Cpu className="h-4 w-4 text-[#D4AF37]" />
+                  <Cpu className="h-[0.95rem] w-[0.95rem] text-[#D4AF37]" />
                 ) : (
-                  <Globe className="h-4 w-4 text-[#D4AF37]" />
+                  <Globe className="h-[0.95rem] w-[0.95rem] text-[#D4AF37]" />
                 )}
                 {activeEngine === 'web' ? 'LG Hardware' : 'Web Player'}
               </button>
@@ -509,7 +549,7 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
                 data-focusable="true"
                 data-focus-scale="subtle"
                 onClick={onClose}
-                className="rounded-xl border border-[#2C2C2C] bg-[#1E1E1E] px-5 py-2.5 text-sm font-medium text-[#9E9B93]"
+                className="rounded-[0.65rem] border border-[#2C2C2C] bg-[#1E1E1E] px-5 py-2.5 text-[0.78rem] font-medium text-[#9E9B93]"
               >
                 Back
               </button>
@@ -518,9 +558,9 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
         </div>
       )}
 
-      {/* Top Scrim with Back button (always part of player controls) */}
+      {/* Top Scrim */}
       <div
-        className={`fixed inset-x-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/90 via-black/55 to-transparent px-6 pb-12 pt-6 transition-opacity duration-150 sm:px-10 sm:pt-8 ${
+        className={`fixed inset-x-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/90 via-black/55 to-transparent px-10 pb-12 pt-8 transition-opacity duration-150 ${
           controlsVisible ? 'pointer-events-none opacity-100' : 'pointer-events-none opacity-0'
         }`}
       >
@@ -532,21 +572,20 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
           <button
             type="button"
             data-focusable="true"
-            data-player-primary={useEmbedOnly ? 'true' : undefined}
             data-focus-scale="subtle"
             onClick={(e) => {
               e.stopPropagation();
               onClose();
             }}
             aria-label="Back"
-            className="flex h-12 items-center gap-2 rounded-xl border border-[#2C2C2C] bg-[#191714]/95 px-4 text-sm font-semibold text-[#F4F1EA] shadow-lg hover:border-[#D4AF37]"
+            className="flex h-[2.6rem] items-center gap-2 rounded-[0.75rem] border border-[#2C2C2C] bg-[#191714]/95 px-4 text-[0.78rem] font-semibold text-[#F4F1EA] shadow-lg hover:border-[#D4AF37]"
           >
-            <ArrowLeft className="h-5 w-5" />
+            <ArrowLeft className="h-[1.05rem] w-[1.05rem]" />
             <span>Back</span>
           </button>
           <div>
-            <h1 className="font-arabic text-xl font-semibold text-[#F4F1EA]">{title}</h1>
-            <div className="mt-1 flex items-center gap-2 text-xs text-[#9E9B93]">
+            <h1 className="font-arabic text-[1.12rem] font-semibold text-[#F4F1EA]">{title}</h1>
+            <div className="mt-0.5 flex items-center gap-2 text-[0.68rem] text-[#9E9B93]">
               <span className="font-semibold text-[#FF6675]">LIVE</span>
               {activeServer && (
                 <>
@@ -558,121 +597,117 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
           </div>
         </div>
 
-        {!useEmbedOnly && (
-          <div
-            className={`flex items-center gap-3 ${
-              controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
-            }`}
-          >
-            {servers.length > 1 && (
-              <div className="relative">
-                <button
-                  type="button"
-                  data-focusable="true"
-                  data-focus-scale="subtle"
-                  onClick={() => {
-                    setServerMenuOpen((o) => !o);
-                    scheduleHideControls();
-                  }}
-                  className="flex items-center gap-2 rounded-xl border border-[#2C2C2C] bg-[#191714]/85 px-4 py-2.5 text-sm font-medium text-[#F4F1EA]"
-                >
-                  <Server className="h-4 w-4 text-[#D4AF37]" />
-                  <span>{activeServer?.name || 'Servers'}</span>
-                </button>
-                {serverMenuOpen && (
-                  <div className="absolute right-0 top-14 z-30 min-w-[180px] overflow-hidden rounded-xl border border-[#2B2823] bg-[#191714] p-1.5 shadow-2xl">
-                    {servers.map((srv, idx) => (
-                      <button
-                        key={`${srv.name}-${idx}`}
-                        type="button"
-                        data-focusable="true"
-                        data-focus-scale="subtle"
-                        onClick={() => {
-                          setServerIdx(idx);
-                          setMirrorIdx(0);
-                          setServerMenuOpen(false);
-                          scheduleHideControls();
-                        }}
-                        className={`flex w-full items-center justify-between rounded-lg px-3.5 py-2.5 text-left text-sm font-medium ${
-                          idx === serverIdx
-                            ? 'bg-[#262215] text-[#D4AF37]'
-                            : 'text-[#F4F1EA] hover:bg-[#23201B]'
-                        }`}
-                      >
-                        <span className="truncate">{srv.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            <button
-              type="button"
-              data-focusable="true"
-              data-focus-scale="subtle"
-              onClick={handleEngineSwap}
-              className="flex items-center gap-2 rounded-xl border border-[#2C2C2C] bg-[#191714]/85 px-4 py-2.5 text-sm font-medium text-[#F4F1EA]"
-            >
-              {activeEngine === 'lg-hardware' ? (
-                <Cpu className="h-4 w-4 text-[#D4AF37]" />
-              ) : (
-                <Globe className="h-4 w-4 text-[#D4AF37]" />
+        <div
+          className={`flex items-center gap-3 ${
+            controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+        >
+          {servers.length > 1 && (
+            <div className="relative">
+              <button
+                type="button"
+                data-focusable="true"
+                data-focus-scale="subtle"
+                onClick={() => {
+                  setServerMenuOpen((o) => !o);
+                  scheduleHideControls();
+                }}
+                className="flex h-[2.55rem] items-center gap-2 rounded-[0.75rem] border border-[#2C2C2C] bg-[#191714]/85 px-4 text-[0.76rem] font-medium text-[#F4F1EA]"
+              >
+                <Server className="h-[0.95rem] w-[0.95rem] text-[#D4AF37]" />
+                <span>{activeServer?.name || 'Servers'}</span>
+              </button>
+              {serverMenuOpen && (
+                <div className="zen-scroll absolute right-0 top-[3.1rem] z-30 max-h-[16rem] min-w-[11.5rem] rounded-[0.8rem] border border-[#2B2823] bg-[#191714] p-1.5 shadow-2xl">
+                  {servers.map((srv, idx) => (
+                    <button
+                      key={`${srv.name}-${idx}`}
+                      type="button"
+                      data-focusable="true"
+                      data-focus-scale="subtle"
+                      onClick={() => {
+                        setServerIdx(idx);
+                        setMirrorIdx(0);
+                        setServerMenuOpen(false);
+                        scheduleHideControls();
+                      }}
+                      className={`flex w-full items-center justify-between rounded-[0.55rem] px-3.5 py-2.5 text-left text-[0.76rem] font-medium ${
+                        idx === serverIdx
+                          ? 'bg-[#262215] text-[#D4AF37]'
+                          : 'text-[#F4F1EA] hover:bg-[#23201B]'
+                      }`}
+                    >
+                      <span className="truncate">{srv.name}</span>
+                    </button>
+                  ))}
+                </div>
               )}
-              <span>{activeEngine === 'lg-hardware' ? 'LG Hardware' : 'Web Player'}</span>
-            </button>
-            <button
-              type="button"
-              data-focusable="true"
-              data-focus-scale="subtle"
-              onClick={() => {
-                setMirrorIdx(0);
-                setAttemptSeq((n) => n + 1);
-              }}
-              aria-label="Reload"
-              className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#2C2C2C] bg-[#191714]/85 text-[#F4F1EA]"
-            >
-              <RefreshCw className="h-4 w-4" />
-            </button>
-          </div>
-        )}
+            </div>
+          )}
+
+          <button
+            type="button"
+            data-focusable="true"
+            data-focus-scale="subtle"
+            onClick={handleEngineSwap}
+            className="flex h-[2.55rem] items-center gap-2 rounded-[0.75rem] border border-[#2C2C2C] bg-[#191714]/85 px-4 text-[0.76rem] font-medium text-[#F4F1EA]"
+          >
+            {activeEngine === 'lg-hardware' ? (
+              <Cpu className="h-[0.95rem] w-[0.95rem] text-[#D4AF37]" />
+            ) : (
+              <Globe className="h-[0.95rem] w-[0.95rem] text-[#D4AF37]" />
+            )}
+            <span>{activeEngine === 'lg-hardware' ? 'LG Hardware' : 'Web Player'}</span>
+          </button>
+          <button
+            type="button"
+            data-focusable="true"
+            data-focus-scale="subtle"
+            onClick={() => {
+              setMirrorIdx(0);
+              setAttemptSeq((n) => n + 1);
+            }}
+            aria-label="Reload"
+            className="flex h-[2.55rem] w-[2.55rem] items-center justify-center rounded-[0.75rem] border border-[#2C2C2C] bg-[#191714]/85 text-[#F4F1EA]"
+          >
+            <RefreshCw className="h-[0.95rem] w-[0.95rem]" />
+          </button>
+        </div>
       </div>
 
       {/* Bottom Scrim */}
-      {!useEmbedOnly && (
-        <div
-          className={`fixed inset-x-0 bottom-0 z-20 flex items-center justify-between gap-4 bg-gradient-to-t from-black/92 via-black/60 to-transparent px-6 pb-6 pt-14 transition-opacity duration-150 sm:px-10 sm:pb-8 ${
-            controlsVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
-          }`}
+      <div
+        className={`fixed inset-x-0 bottom-0 z-20 flex items-center justify-between gap-4 bg-gradient-to-t from-black/92 via-black/60 to-transparent px-10 pb-8 pt-14 transition-opacity duration-150 ${
+          controlsVisible ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
+        }`}
+      >
+        <button
+          type="button"
+          data-focusable="true"
+          data-player-primary="true"
+          data-focus-scale="subtle"
+          onClick={togglePlay}
+          className="flex h-[2.75rem] items-center gap-2 rounded-[0.75rem] border border-[#D4AF37] bg-[#D4AF37] px-6 text-[0.78rem] font-bold text-[#121212]"
         >
-          <button
-            type="button"
-            data-focusable="true"
-            data-player-primary="true"
-            data-focus-scale="subtle"
-            onClick={togglePlay}
-            className="flex h-12 items-center gap-2 rounded-xl border border-[#D4AF37] bg-[#D4AF37] px-6 text-sm font-bold text-[#121212]"
-          >
-            {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-            <span>{isPlaying ? 'Pause' : 'Play'}</span>
-          </button>
+          {isPlaying ? <Pause className="h-[1rem] w-[1rem]" /> : <Play className="h-[1rem] w-[1rem]" />}
+          <span>{isPlaying ? 'Pause' : 'Play'}</span>
+        </button>
 
-          <button
-            type="button"
-            data-focusable="true"
-            data-focus-scale="subtle"
-            onClick={toggleMute}
-            aria-label={isMuted ? 'Unmute' : 'Mute'}
-            className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#2C2C2C] bg-[#191714]/85 text-[#F4F1EA]"
-          >
-            {isMuted ? (
-              <VolumeX className="h-5 w-5 text-[#E05353]" />
-            ) : (
-              <Volume2 className="h-5 w-5" />
-            )}
-          </button>
-        </div>
-      )}
+        <button
+          type="button"
+          data-focusable="true"
+          data-focus-scale="subtle"
+          onClick={toggleMute}
+          aria-label={isMuted ? 'Unmute' : 'Mute'}
+          className="flex h-[2.75rem] w-[2.75rem] items-center justify-center rounded-[0.75rem] border border-[#2C2C2C] bg-[#191714]/85 text-[#F4F1EA]"
+        >
+          {isMuted ? (
+            <VolumeX className="h-[1.1rem] w-[1.1rem] text-[#E05353]" />
+          ) : (
+            <Volume2 className="h-[1.1rem] w-[1.1rem]" />
+          )}
+        </button>
+      </div>
     </div>
   );
 };

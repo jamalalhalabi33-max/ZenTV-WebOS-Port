@@ -33,24 +33,24 @@ export const SourceOptionsModal: React.FC<SourceOptionsModalProps> = ({
       open={open}
       title={sourceName}
       subtitle={sourceTypeLabel}
-      maxWidthClass="max-w-[500px]"
+      maxWidthClass="max-w-[29rem]"
       onClose={onClose}
     >
       <div className="grid grid-cols-2 gap-2.5">
         <ZenDialogMenuOption
           label="Rename"
-          icon={<Pencil className="h-3.5 w-3.5" />}
+          icon={<Pencil className="h-[0.95rem] w-[0.95rem]" />}
           onClick={onRename}
           initialFocus
         />
         <ZenDialogMenuOption
           label="Edit URL & details"
-          icon={<Settings2 className="h-3.5 w-3.5" />}
+          icon={<Settings2 className="h-[0.95rem] w-[0.95rem]" />}
           onClick={onEdit}
         />
         <ZenDialogMenuOption
           label="Remove source"
-          icon={<Trash2 className="h-3.5 w-3.5" />}
+          icon={<Trash2 className="h-[0.95rem] w-[0.95rem]" />}
           onClick={onDelete}
           danger
           fullWidth

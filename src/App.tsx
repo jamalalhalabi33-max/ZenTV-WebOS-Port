@@ -98,7 +98,7 @@ interface HomeSourceCardProps {
   onDelete: () => void;
 }
 
-const HomeSourceCard: React.FC<HomeSourceCardProps> = ({
+const HomeSourceCard: React.FC<HomeSourceCardProps> = React.memo(({
   id,
   name,
   kind,
@@ -148,7 +148,7 @@ const HomeSourceCard: React.FC<HomeSourceCardProps> = ({
       </button>
     </div>
   );
-};
+});
 
 interface FavItemCardProps {
   fav: StalkerFavorite;
@@ -158,7 +158,7 @@ interface FavItemCardProps {
   onOptions: () => void;
 }
 
-const FavItemCard: React.FC<FavItemCardProps> = ({ fav, imgUrl, isDefault, onOpen, onOptions }) => {
+const FavItemCard: React.FC<FavItemCardProps> = React.memo(({ fav, imgUrl, isDefault, onOpen, onOptions }) => {
   const handlers = useLongPress(onOpen, onOptions);
   const displayName = fav.customName || fav.item.name;
 
@@ -170,9 +170,9 @@ const FavItemCard: React.FC<FavItemCardProps> = ({ fav, imgUrl, isDefault, onOpe
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant="gold"
       {...handlers}
-      className="relative flex flex-col rounded-[1rem] border border-[#5C4A21] bg-[#1E1E1E] p-3 text-left"
+      className="relative flex flex-col rounded-[0.95rem] border border-[#5C4A21] bg-[#1E1E1E] p-3 text-left"
     >
-      <div className="mb-2.5 flex h-[6rem] w-full items-center justify-center overflow-hidden rounded-[0.8rem] bg-[#141311] p-2">
+      <div className="mb-2.5 flex h-[6rem] w-full items-center justify-center overflow-hidden rounded-[0.75rem] bg-[#141311] p-2">
         <MediaImage src={imgUrl} alt={displayName} mediaType={fav.mediaType} fit="contain" />
       </div>
       <div className="font-arabic line-clamp-2 min-h-[2.2rem] text-center text-[0.78rem] font-bold leading-snug text-[#F4F1EA]">
@@ -193,7 +193,7 @@ const FavItemCard: React.FC<FavItemCardProps> = ({ fav, imgUrl, isDefault, onOpe
       </span>
     </button>
   );
-};
+});
 
 interface FavCatCardProps {
   favCat: FavoriteCategory;
@@ -202,7 +202,7 @@ interface FavCatCardProps {
   onOptions: () => void;
 }
 
-const FavCatCard: React.FC<FavCatCardProps> = ({ favCat, isDefault, onOpen, onOptions }) => {
+const FavCatCard: React.FC<FavCatCardProps> = React.memo(({ favCat, isDefault, onOpen, onOptions }) => {
   const handlers = useLongPress(onOpen, onOptions);
   const preset = resolveFavoriteColorPreset(favCat.colorKey);
   const hasCustom = Boolean(favCat.colorKey);
@@ -258,7 +258,7 @@ const FavCatCard: React.FC<FavCatCardProps> = ({ favCat, isDefault, onOpen, onOp
             <>
               <span aria-hidden="true" className="shrink-0">·</span>
               <span className="inline-flex shrink-0 items-center gap-1 font-semibold">
-                <EyeOff className="h-3 w-3 shrink-0" />
+                <EyeOff className="h-[0.75rem] w-[0.75rem] shrink-0" />
                 No 4K
               </span>
             </>
@@ -272,7 +272,7 @@ const FavCatCard: React.FC<FavCatCardProps> = ({ favCat, isDefault, onOpen, onOp
       />
     </button>
   );
-};
+});
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
@@ -730,7 +730,44 @@ export default function App() {
       }
     };
 
+    let lastPointerX = -1;
+    let lastPointerY = -1;
+    let lastPointerMovedAt = 0;
+    let lastWheelAt = 0;
+
+    const onPointerMove = (e: PointerEvent) => {
+      const dx = e.clientX - lastPointerX;
+      const dy = e.clientY - lastPointerY;
+      if (lastPointerX < 0 || dx * dx + dy * dy >= 20) {
+        lastPointerX = e.clientX;
+        lastPointerY = e.clientY;
+        lastPointerMovedAt = Date.now();
+      }
+    };
+
+    const onWheel = () => {
+      lastWheelAt = Date.now();
+    };
+
     const onPointerOver = (e: PointerEvent) => {
+      const now = Date.now();
+      // Ignore gyro micro-tremors & wheel-scrolling pass-overs so D-pad and scroll stay glitch-free
+      if (now - lastWheelAt < 200) return;
+      if (e.pointerType === 'mouse' && now - lastPointerMovedAt > 700) return;
+
+      // Never blur an active keyboard input just because cursor drifted over a nearby element
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+        return;
+      }
+
+      const el = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-focusable="true"]');
+      if (el) {
+        setSpatialFocus(el, false);
+      }
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
       const el = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-focusable="true"]');
       if (el) {
         setSpatialFocus(el, false);
@@ -738,10 +775,16 @@ export default function App() {
     };
 
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('wheel', onWheel, { passive: true });
     window.addEventListener('pointerover', onPointerOver);
+    window.addEventListener('pointerdown', onPointerDown, true);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('wheel', onWheel);
       window.removeEventListener('pointerover', onPointerOver);
+      window.removeEventListener('pointerdown', onPointerDown, true);
     };
   }, [playback, anyAppModalOpen, activePortal, activePlaylist, activeTab, activeFavCategory, activeFavCatPortal]);
 
@@ -849,7 +892,11 @@ export default function App() {
                   setActiveSection(null);
                   setActiveFavCategoryId(null);
                   setNavNudgeKey((n) => n + 1);
-                  waitAndFocus({ selector: 'main [data-focus-default="true"]', timeoutMs: 800 });
+                  waitAndFocus({
+                    selector: 'main [data-focus-default="true"]',
+                    timeoutMs: 450,
+                    allowFallback: false,
+                  });
                 }}
                 style={{
                   height: `${NAV_ITEM_HEIGHT_REM}rem`,
@@ -876,7 +923,7 @@ export default function App() {
       </aside>
 
       {/* Main Content Canvas */}
-      <main className="zen-scroll relative flex-1 overflow-x-hidden bg-[#121212]">
+      <main className="zen-scroll relative h-full flex-1 overflow-x-hidden bg-[#121212]">
         {activePortal ? (
           <PortalBrowserView
             portal={activePortal}

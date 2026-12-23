@@ -10,7 +10,7 @@ interface MediaImageProps {
   fit?: 'contain' | 'cover';
 }
 
-export const MediaImage: React.FC<MediaImageProps> = ({
+export const MediaImage: React.FC<MediaImageProps> = React.memo(({
   src,
   alt,
   mediaType = 'itv',
@@ -29,7 +29,7 @@ export const MediaImage: React.FC<MediaImageProps> = ({
       <div
         className={`flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#23201A] via-[#1A1815] to-[#131210] text-[#7A7872] ${className}`}
       >
-        <FallbackIcon className="h-8 w-8 text-[#8C6D33]/70" strokeWidth={1.6} />
+        <FallbackIcon className="h-[2rem] w-[2rem] text-[#8C6D33]/75" strokeWidth={1.6} />
       </div>
     );
   }
@@ -40,8 +40,9 @@ export const MediaImage: React.FC<MediaImageProps> = ({
       alt={alt}
       referrerPolicy="no-referrer"
       loading="lazy"
+      decoding="async"
       onError={() => setFailed(true)}
       className={`h-full w-full ${fit === 'cover' ? 'object-cover' : 'object-contain'} ${className}`}
     />
   );
-};
+});

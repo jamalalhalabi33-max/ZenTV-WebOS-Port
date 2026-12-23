@@ -40,8 +40,8 @@ function findScrollAncestor(el: HTMLElement | null): HTMLElement | null {
 
 /**
  * Zero-dependency, Chromium 68-safe virtualized grid.
- * Keeps only visible rows (+ small overscan) mounted in the DOM so scrolling
- * 5,000 categories or 100,000 channels stays flat O(visible) with zero frame drops.
+ * Separates layout measurement (mount/resize) from scroll reads (`scroller.scrollTop`)
+ * so Magic Wheel & rapid D-pad scrolling stay flat O(visible) with zero frame drops.
  */
 export function VirtualGrid<T>({
   items,
@@ -51,80 +51,93 @@ export function VirtualGrid<T>({
   getItemKey,
   renderItem,
   scrollContainerRef,
-  overscanRows = 2,
+  overscanRows = 3,
   getFocusKey,
   initialFocusKey,
 }: VirtualGridProps<T>): React.ReactElement {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
-  const [metrics, setMetrics] = useState(() => ({
+  const [layout, setLayout] = useState(() => ({
     width: 1000,
     viewportHeight: 720,
-    scrollTop: 0,
     offsetTop: 0,
     rootPx: 16,
   }));
+  const [scrollTop, setScrollTop] = useState(0);
   const scrolledToInitialRef = useRef<string | null>(null);
 
   useEffect(() => {
     const wrapper = wrapperRef.current;
     if (!wrapper) return;
     const scroller = (scrollContainerRef && scrollContainerRef.current) || findScrollAncestor(wrapper);
-    let rafId: number | null = null;
+    let scrollRafId: number | null = null;
+    let resizeRafId: number | null = null;
 
-    const measure = () => {
-      rafId = null;
+    const measureLayout = () => {
+      resizeRafId = null;
       const rootPx = getRootFontSize();
       const width = wrapper.clientWidth || (scroller ? scroller.clientWidth : window.innerWidth);
       const viewportHeight = scroller ? scroller.clientHeight : window.innerHeight;
-      const scrollTop = scroller ? scroller.scrollTop : window.scrollY || 0;
+      const currentScroll = scroller ? scroller.scrollTop : window.scrollY || 0;
       let offsetTop = 0;
       if (scroller) {
         const wRect = wrapper.getBoundingClientRect();
         const sRect = scroller.getBoundingClientRect();
-        offsetTop = wRect.top - sRect.top + scrollTop;
+        offsetTop = wRect.top - sRect.top + currentScroll;
       }
-      setMetrics((prev) => {
+      setLayout((prev) => {
         if (
           prev.width === width &&
           prev.viewportHeight === viewportHeight &&
-          Math.abs(prev.scrollTop - scrollTop) < 1 &&
           Math.abs(prev.offsetTop - offsetTop) < 1 &&
           prev.rootPx === rootPx
         ) {
           return prev;
         }
-        return { width, viewportHeight, scrollTop, offsetTop, rootPx };
+        return { width, viewportHeight, offsetTop, rootPx };
       });
+      setScrollTop((prev) => (Math.abs(prev - currentScroll) < 1 ? prev : currentScroll));
     };
 
-    const schedule = () => {
-      if (rafId !== null) return;
-      rafId = window.requestAnimationFrame(measure);
+    const readScroll = () => {
+      scrollRafId = null;
+      const nextScroll = scroller ? scroller.scrollTop : window.scrollY || 0;
+      setScrollTop((prev) => (Math.abs(prev - nextScroll) < 1 ? prev : nextScroll));
     };
 
-    measure();
+    const onScroll = () => {
+      if (scrollRafId !== null) return;
+      scrollRafId = window.requestAnimationFrame(readScroll);
+    };
+
+    const onResize = () => {
+      if (resizeRafId !== null) return;
+      resizeRafId = window.requestAnimationFrame(measureLayout);
+    };
+
+    measureLayout();
     if (scroller) {
-      scroller.addEventListener('scroll', schedule, { passive: true });
+      scroller.addEventListener('scroll', onScroll, { passive: true });
     }
-    window.addEventListener('resize', schedule, { passive: true });
+    window.addEventListener('resize', onResize, { passive: true });
 
     return () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (scrollRafId !== null) window.cancelAnimationFrame(scrollRafId);
+      if (resizeRafId !== null) window.cancelAnimationFrame(resizeRafId);
       if (scroller) {
-        scroller.removeEventListener('scroll', schedule);
+        scroller.removeEventListener('scroll', onScroll);
       }
-      window.removeEventListener('resize', schedule);
+      window.removeEventListener('resize', onResize);
     };
   }, [scrollContainerRef, items.length]);
 
-  const cols = Math.max(1, getColumns(metrics.width));
-  const rowHeightPx = rowHeightRem * metrics.rootPx;
-  const gapPx = gapRem * metrics.rootPx;
+  const cols = Math.max(1, getColumns(layout.width));
+  const rowHeightPx = rowHeightRem * layout.rootPx;
+  const gapPx = gapRem * layout.rootPx;
   const rowPitch = rowHeightPx + gapPx;
   const totalRows = Math.ceil(items.length / cols);
   const totalHeight = totalRows > 0 ? totalRows * rowHeightPx + (totalRows - 1) * gapPx : 0;
 
-  // Scroll immediately to recalled Back-navigation item so it mounts before focus lookup
+  // Scroll immediately to recalled Back-navigation item and sync scrollTop state so it mounts right away
   useEffect(() => {
     if (!initialFocusKey || !getFocusKey || scrolledToInitialRef.current === initialFocusKey) return;
     const wrapper = wrapperRef.current;
@@ -135,25 +148,27 @@ export function VirtualGrid<T>({
     const row = Math.floor(idx / cols);
     const scroller = (scrollContainerRef && scrollContainerRef.current) || findScrollAncestor(wrapper);
     if (!scroller) return;
-    const targetTop = Math.max(0, metrics.offsetTop + row * rowPitch - scroller.clientHeight * 0.3);
-    if (Math.abs(scroller.scrollTop - targetTop) > 40) {
+    const targetTop = Math.max(0, layout.offsetTop + row * rowPitch - scroller.clientHeight * 0.3);
+    if (Math.abs(scroller.scrollTop - targetTop) > 24) {
       scroller.scrollTop = targetTop;
+      setScrollTop(scroller.scrollTop);
     }
-  }, [initialFocusKey, getFocusKey, items, cols, rowPitch, metrics.offsetTop, scrollContainerRef]);
+  }, [initialFocusKey, getFocusKey, items, cols, rowPitch, layout.offsetTop, scrollContainerRef]);
 
   const { startRow, endRow } = useMemo(() => {
     if (totalRows === 0) return { startRow: 0, endRow: -1 };
-    const relativeTop = Math.max(0, metrics.scrollTop - metrics.offsetTop);
+    const relativeTop = Math.max(0, scrollTop - layout.offsetTop);
     const firstVisible = Math.floor(relativeTop / rowPitch);
-    const lastVisible = Math.ceil((relativeTop + metrics.viewportHeight) / rowPitch);
+    const lastVisible = Math.ceil((relativeTop + layout.viewportHeight) / rowPitch);
     return {
       startRow: Math.max(0, firstVisible - overscanRows),
       endRow: Math.min(totalRows - 1, lastVisible + overscanRows),
     };
-  }, [totalRows, metrics.scrollTop, metrics.offsetTop, metrics.viewportHeight, rowPitch, overscanRows]);
+  }, [totalRows, scrollTop, layout.offsetTop, layout.viewportHeight, rowPitch, overscanRows]);
 
   const rows: React.ReactElement[] = [];
   const colWidthPct = 100 / cols;
+  const halfGapPx = gapPx / 2;
 
   for (let r = startRow; r <= endRow; r++) {
     const startIdx = r * cols;
@@ -164,10 +179,11 @@ export function VirtualGrid<T>({
       cells.push(
         <div
           key={getItemKey(item, i)}
+          data-virtual-item="true"
           style={{
             width: `${colWidthPct}%`,
-            paddingLeft: `${gapPx / 2}px`,
-            paddingRight: `${gapPx / 2}px`,
+            paddingLeft: `${halfGapPx}px`,
+            paddingRight: `${halfGapPx}px`,
             boxSizing: 'border-box',
           }}
         >
@@ -182,8 +198,8 @@ export function VirtualGrid<T>({
         style={{
           position: 'absolute',
           top: `${r * rowPitch}px`,
-          left: `${-gapPx / 2}px`,
-          right: `${-gapPx / 2}px`,
+          left: `${-halfGapPx}px`,
+          right: `${-halfGapPx}px`,
           display: 'flex',
           flexDirection: 'row',
           alignItems: 'stretch',

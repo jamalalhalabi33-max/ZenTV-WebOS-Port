@@ -45,7 +45,7 @@ export const ZenDialog: React.FC<ZenDialogProps> = ({
         }
       }}
     >
-      <div className={`zen-dialog-shell w-full ${maxWidthClass} max-h-[90vh] overflow-y-auto p-5`}>
+      <div className={`zen-dialog-shell zen-scroll w-full ${maxWidthClass} max-h-[90vh] p-5`}>
         <div className="mb-4">
           <h2 className="font-display text-[1.05rem] font-bold tracking-tight text-[#D4AF37]">
             {title}

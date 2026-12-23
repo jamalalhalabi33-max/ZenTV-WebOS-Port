@@ -19,6 +19,7 @@ export const WEBOS_KEYCODES = {
 };
 
 let currentFocusedEl: HTMLElement | null = null;
+let lastFocusedCenter: { x: number; y: number } | null = null;
 let pendingObserver: MutationObserver | null = null;
 let pendingTimer: number | null = null;
 let pendingRaf: number | null = null;
@@ -66,6 +67,39 @@ function isSidebarInput(el: HTMLElement): boolean {
   return el.getAttribute('data-sidebar-search') === 'true';
 }
 
+function findScrollContainer(el: HTMLElement): HTMLElement | null {
+  let container: HTMLElement | null = el.parentElement;
+  while (container && container !== document.body && container !== document.documentElement) {
+    if (container.classList.contains('zen-scroll')) {
+      return container;
+    }
+    const cs = window.getComputedStyle(container);
+    const oy = cs.overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && container.scrollHeight > container.clientHeight + 2) {
+      return container;
+    }
+    container = container.parentElement;
+  }
+  return null;
+}
+
+function isRectInsideViewport(rect: DOMRect, scrollerRect?: DOMRect | null): boolean {
+  const minTop = scrollerRect ? Math.max(4, scrollerRect.top + 4) : 4;
+  const maxBottom = scrollerRect
+    ? Math.min(window.innerHeight - 4, scrollerRect.bottom - 4)
+    : window.innerHeight - 4;
+  const minLeft = scrollerRect ? Math.max(4, scrollerRect.left + 4) : 4;
+  const maxRight = scrollerRect
+    ? Math.min(window.innerWidth - 4, scrollerRect.right - 4)
+    : window.innerWidth - 4;
+  return (
+    rect.bottom > minTop &&
+    rect.top < maxBottom &&
+    rect.right > minLeft &&
+    rect.left < maxRight
+  );
+}
+
 function getActiveScopeRoot(): ParentNode {
   const modals = document.querySelectorAll<HTMLElement>('[data-focus-scope="modal"]');
   for (let i = modals.length - 1; i >= 0; i--) {
@@ -100,18 +134,9 @@ export function cancelPendingFocus(): void {
 }
 
 function scrollIntoSafeView(el: HTMLElement): void {
-  // Find nearest vertical scroll container (.zen-scroll or overflow-y: auto/scroll)
-  let container: HTMLElement | null = el.parentElement;
-  while (container && container !== document.body && container !== document.documentElement) {
-    const cs = window.getComputedStyle(container);
-    const oy = cs.overflowY;
-    if ((oy === 'auto' || oy === 'scroll') && container.scrollHeight > container.clientHeight + 2) {
-      break;
-    }
-    container = container.parentElement;
-  }
+  const container = findScrollContainer(el);
 
-  if (!container || container === document.body || container === document.documentElement) {
+  if (!container) {
     try {
       el.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
     } catch {
@@ -122,7 +147,9 @@ function scrollIntoSafeView(el: HTMLElement): void {
 
   const cRect = container.getBoundingClientRect();
   const eRect = el.getBoundingClientRect();
-  const padY = 24;
+  const rootPx = parseFloat(window.getComputedStyle(document.documentElement).fontSize || '16') || 16;
+  const padY = Math.max(36, Math.round(rootPx * 1.45));
+
   if (eRect.top < cRect.top + padY) {
     container.scrollTop = Math.max(0, container.scrollTop - (cRect.top + padY - eRect.top));
   } else if (eRect.bottom > cRect.bottom - padY) {
@@ -138,19 +165,23 @@ export function setSpatialFocus(el: HTMLElement | null, scroll = true): void {
     currentFocusedEl.removeAttribute('data-focused');
   }
   const active = document.activeElement;
-  if (
-    active instanceof HTMLElement &&
-    active !== el &&
-    (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')
-  ) {
-    try {
-      active.blur();
-    } catch {
-      // Ignore blur errors on older WebKit/Chromium
+  if (active instanceof HTMLElement && active !== el) {
+    const activeIsText = active.tagName === 'INPUT' || active.tagName === 'TEXTAREA';
+    const nextIsUnfocusedInput =
+      el !== null && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
+    if (activeIsText || nextIsUnfocusedInput) {
+      try {
+        active.blur();
+      } catch {
+        // Ignore blur errors on older WebKit/Chromium
+      }
     }
   }
   currentFocusedEl = el;
-  if (!el) return;
+  if (!el) {
+    lastFocusedCenter = null;
+    return;
+  }
 
   el.setAttribute('data-focused', 'true');
   if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.tagName !== 'SELECT') {
@@ -162,6 +193,13 @@ export function setSpatialFocus(el: HTMLElement | null, scroll = true): void {
   }
   if (scroll) {
     scrollIntoSafeView(el);
+  }
+  const rect = el.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) {
+    lastFocusedCenter = {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    };
   }
 }
 
@@ -192,11 +230,78 @@ function findBestDefaultTarget(scope: ParentNode, preferredSelector?: string): H
     if (mainItems.length > 0) return mainItems[0];
   }
 
-  // Only fall back to non-input sidebar navigation buttons
+  // Only fall back to non-input sidebar navigation buttons (preferring the active tab over Home)
+  const activeNav = scope.querySelector<HTMLElement>('[data-nav-active="true"]');
+  if (activeNav && isVisible(activeNav)) return activeNav;
   const navItems = getFocusableElements(document).filter(
     (el) => !isSidebarInput(el) && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA'
   );
   return navItems[0] || null;
+}
+
+/**
+ * When a user scrolls a virtualized grid with the Magic Remote wheel and then resumes
+ * D-pad navigation, pick the best visible item inside the active viewport so focus
+ * NEVER yanks back to the top header or sidebar!
+ */
+function findVisibleRecoveryTarget(
+  candidates: Array<{ el: HTMLElement; rect: DOMRect }>,
+  direction: DpadDirection,
+  scope: ParentNode
+): HTMLElement | null {
+  const scrollerRects = new Map<HTMLElement, DOMRect>();
+  const visibleScrollItems: Array<{ el: HTMLElement; rect: DOMRect }> = [];
+  const visibleMainItems: Array<{ el: HTMLElement; rect: DOMRect }> = [];
+
+  for (let i = 0; i < candidates.length; i++) {
+    const entry = candidates[i];
+    if (isSidebarInput(entry.el) || entry.el.tagName === 'INPUT' || entry.el.tagName === 'TEXTAREA') {
+      continue;
+    }
+    const scroller = findScrollContainer(entry.el);
+    let sRect: DOMRect | null = null;
+    if (scroller) {
+      sRect = scrollerRects.get(scroller) || null;
+      if (!sRect) {
+        sRect = scroller.getBoundingClientRect();
+        scrollerRects.set(scroller, sRect);
+      }
+    }
+    if (!isRectInsideViewport(entry.rect, sRect)) continue;
+
+    if (entry.el.getAttribute('data-virtual-item') === 'true' || scroller) {
+      visibleScrollItems.push(entry);
+    }
+    if (scope !== document || entry.el.closest('main')) {
+      visibleMainItems.push(entry);
+    }
+  }
+
+  const pool = visibleScrollItems.length > 0 ? visibleScrollItems : visibleMainItems;
+  if (pool.length === 0) return null;
+
+  const anchorX = lastFocusedCenter ? lastFocusedCenter.x : window.innerWidth * 0.4;
+  const anchorY = lastFocusedCenter
+    ? lastFocusedCenter.y
+    : direction === 'up'
+      ? window.innerHeight * 0.7
+      : window.innerHeight * 0.35;
+
+  let best: HTMLElement | null = null;
+  let bestDist = Infinity;
+
+  for (let i = 0; i < pool.length; i++) {
+    const { el, rect } = pool[i];
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const dist = Math.abs(cx - anchorX) + Math.abs(cy - anchorY) * 1.15;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = el;
+    }
+  }
+
+  return best;
 }
 
 export function focusFirstInScope(preferredSelector?: string): boolean {
@@ -245,8 +350,7 @@ export function waitAndFocus(options: {
     return false;
   };
 
-  if (tryResolve()) return;
-
+  // Defer resolution by 1 frame so queued React setState() transitions commit before we query the DOM
   pendingObserver = new MutationObserver(() => {
     if (pendingRaf !== null) return;
     pendingRaf = window.requestAnimationFrame(() => {
@@ -260,6 +364,13 @@ export function waitAndFocus(options: {
   pendingObserver.observe(document.body, {
     childList: true,
     subtree: true,
+  });
+
+  pendingRaf = window.requestAnimationFrame(() => {
+    pendingRaf = null;
+    if (tryResolve()) {
+      cancelPendingFocus();
+    }
   });
 
   pendingTimer = window.setTimeout(() => {
@@ -296,16 +407,7 @@ export function moveSpatialFocus(direction: DpadDirection): boolean {
   if (candidates.length === 0) return false;
 
   let activeEntry: { el: HTMLElement; rect: DOMRect } | null = null;
-  const docActive = document.activeElement;
-  if (docActive instanceof HTMLElement && docActive.getAttribute('data-focusable') === 'true') {
-    for (let i = 0; i < candidates.length; i++) {
-      if (candidates[i].el === docActive) {
-        activeEntry = candidates[i];
-        break;
-      }
-    }
-  }
-  if (!activeEntry && currentFocusedEl) {
+  if (currentFocusedEl) {
     for (let i = 0; i < candidates.length; i++) {
       if (candidates[i].el === currentFocusedEl) {
         activeEntry = candidates[i];
@@ -313,16 +415,34 @@ export function moveSpatialFocus(direction: DpadDirection): boolean {
       }
     }
   }
+  const docActive = document.activeElement;
+  if (
+    !activeEntry &&
+    docActive instanceof HTMLElement &&
+    docActive.getAttribute('data-focusable') === 'true'
+  ) {
+    for (let i = 0; i < candidates.length; i++) {
+      if (candidates[i].el === docActive) {
+        activeEntry = candidates[i];
+        break;
+      }
+    }
+  }
 
   if (!activeEntry) {
-    const fallback = findBestDefaultTarget(scope) || candidates[0].el;
-    setSpatialFocus(fallback);
+    const recovered =
+      findVisibleRecoveryTarget(candidates, direction, scope) ||
+      findBestDefaultTarget(scope) ||
+      candidates[0].el;
+    setSpatialFocus(recovered);
     return true;
   }
 
   const active = activeEntry.el;
   const from = activeEntry.rect;
   const fc = centerOf(from);
+  const activeScroller = findScrollContainer(active);
+  const scrollerRectCache = new Map<HTMLElement, DOMRect>();
 
   let best: HTMLElement | null = null;
   let bestScore = Infinity;
@@ -370,10 +490,23 @@ export function moveSpatialFocus(direction: DpadDirection): boolean {
 
     if (!isValid) continue;
 
-    const distance =
+    let distance =
       direction === 'left' || direction === 'right'
         ? primary * 1.1 + secondary * (hasOverlap ? 0.35 : 2.6) + Math.abs(dx) * 0.12
         : primary * 1.1 + secondary * (hasOverlap ? 0.35 : 2.6) + Math.abs(dy) * 0.12;
+
+    // When crossing from Sidebar or Header into a scrolled list/grid, strongly prefer items visible inside the viewport
+    const elScroller = findScrollContainer(el);
+    if (elScroller && elScroller !== activeScroller) {
+      let sRect = scrollerRectCache.get(elScroller);
+      if (!sRect) {
+        sRect = elScroller.getBoundingClientRect();
+        scrollerRectCache.set(elScroller, sRect);
+      }
+      if (!isRectInsideViewport(to, sRect)) {
+        distance += 20000;
+      }
+    }
 
     if (distance < bestScore) {
       bestScore = distance;
