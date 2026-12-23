@@ -6,8 +6,8 @@ interface VirtualGridProps<T> {
   rowHeightRem: number;
   /** Row gap in rem units. */
   gapRem?: number;
-  /** Returns number of columns for the current container pixel width. */
-  getColumns: (containerWidthPx: number) => number;
+  /** Returns number of columns for the current container width (px and logical dp). */
+  getColumns: (containerWidthPx: number, containerWidthDp?: number) => number;
   /** Unique React key for an item. */
   getItemKey: (item: T, index: number) => string;
   /** Renders a single card inside its grid cell. */
@@ -130,7 +130,8 @@ export function VirtualGrid<T>({
     };
   }, [scrollContainerRef, items.length]);
 
-  const cols = Math.max(1, getColumns(layout.width));
+  const widthDp = Math.round((layout.width / Math.max(1, layout.rootPx)) * 16);
+  const cols = Math.max(1, getColumns(layout.width, widthDp));
   const rowHeightPx = rowHeightRem * layout.rootPx;
   const gapPx = gapRem * layout.rootPx;
   const rowPitch = rowHeightPx + gapPx;

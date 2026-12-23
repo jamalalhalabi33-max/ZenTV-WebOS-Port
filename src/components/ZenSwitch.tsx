@@ -7,6 +7,11 @@ interface ZenSwitchProps {
   ariaLabel?: string;
 }
 
+/**
+ * 1:1 Android ZenRiveSwitchView proportions & palette:
+ * Outer footprint 54dp x 36dp (3.375rem x 2.25rem), inner track ~48dp x 31dp (3rem x 1.9375rem),
+ * ON track #E3B923 + #F4D35E rim + #14120E dark knob, OFF track #282520 + #564F43 rim + #E5DFD3 cream knob.
+ */
 export const ZenSwitch: React.FC<ZenSwitchProps> = ({
   checked,
   disabled = false,
@@ -14,17 +19,17 @@ export const ZenSwitch: React.FC<ZenSwitchProps> = ({
   return (
     <span
       aria-hidden="true"
-      className={`relative inline-flex h-[1.5rem] w-[2.75rem] shrink-0 items-center rounded-full border transition-colors duration-200 ${
+      className={`relative inline-flex h-[2rem] w-[3.125rem] shrink-0 items-center rounded-full border-[1.5px] transition-colors duration-200 ${
         checked
-          ? 'border-[#D4AF37] bg-[#D4AF37]'
-          : 'border-[#3A3730] bg-[#131210]'
+          ? 'border-[#F4D35E] bg-[#E3B923]'
+          : 'border-[#564F43] bg-[#282520]'
       } ${disabled ? 'opacity-50' : ''}`}
     >
       <span
-        className={`inline-block h-[1.1rem] w-[1.1rem] rounded-full transition-transform duration-200 ${
+        className={`inline-block h-[1.375rem] w-[1.375rem] rounded-full shadow-sm transition-transform duration-200 ${
           checked
-            ? 'translate-x-[1.35rem] bg-[#181715]'
-            : 'translate-x-[0.18rem] bg-[#7A7872]'
+            ? 'translate-x-[1.35rem] bg-[#14120E]'
+            : 'translate-x-[0.2rem] bg-[#E5DFD3]'
         }`}
       />
     </span>

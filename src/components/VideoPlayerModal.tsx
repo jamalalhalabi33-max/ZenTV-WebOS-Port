@@ -1,19 +1,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import {
-  ArrowLeft,
   Cpu,
   Globe,
   Loader2,
   Maximize2,
-  Pause,
-  Play,
-  RefreshCw,
-  RotateCcw,
-  RotateCw,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import {
+  ZenBackIcon,
+  ZenFfwd10Icon,
+  ZenPauseIcon,
+  ZenPlayIcon,
+  ZenRefreshIcon,
+  ZenRew10Icon,
+} from './ZenIcons';
 import type {
   AppSettings,
   PlayerEngine,
@@ -704,13 +706,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
       {/* Ephemeral Live TV Channel Zap OSD */}
       {isLive && zapOsd && !error && (
-        <div className="zen-fade-in pointer-events-none fixed bottom-8 left-8 z-20 flex items-center gap-3 rounded-[0.85rem] border border-[#3A352D] bg-[#141414]/92 px-4 py-3 shadow-2xl">
+        <div className="zen-fade-in pointer-events-none fixed bottom-[2rem] left-[2rem] z-20 flex items-center rounded-[0.875rem] border border-[#3A352D] bg-[#141414]/92 px-[1.125rem] py-[0.75rem] shadow-2xl">
           {zapOsd.number && (
-            <span className="font-display text-[0.82rem] font-bold tabular-nums text-[#D4AF37]">
+            <span className="font-display mr-[0.75rem] text-[0.9375rem] font-bold tabular-nums text-[#D4AF37]">
               {zapOsd.number}
             </span>
           )}
-          <span className="font-arabic max-w-[22rem] truncate text-[0.84rem] font-bold text-[#F4F1EA]">
+          <span className="font-arabic max-w-[22rem] truncate text-[0.9375rem] font-bold text-[#F4F1EA]">
             {zapOsd.name}
           </span>
         </div>
@@ -718,11 +720,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
       {/* Loading / Buffering Overlay */}
       {(loading || buffering) && !error && (
-        <div className="pointer-events-none fixed inset-0 flex flex-col items-center justify-center gap-4 bg-black/30">
-          <div className="flex h-[4.2rem] w-[4.2rem] items-center justify-center rounded-[1rem] border border-[#D4AF37]/35 bg-[#181612]/92">
-            <Loader2 className="h-[2rem] w-[2rem] animate-spin text-[#D4AF37]" />
+        <div className="pointer-events-none fixed inset-0 flex flex-col items-center justify-center bg-black/30">
+          <div className="flex h-[4.5rem] w-[4.5rem] items-center justify-center rounded-[1.125rem] border border-[#D4AF37]/35 bg-[#181612]/92">
+            <Loader2 className="h-[2.125rem] w-[2.125rem] animate-spin text-[#D4AF37]" />
           </div>
-          <p className="text-[0.82rem] font-semibold text-[#F4F1EA]">
+          <p className="mt-[1rem] text-[0.9375rem] font-semibold text-[#F4F1EA]">
             {loading ? 'Loading…' : 'Buffering…'}
           </p>
         </div>
@@ -730,44 +732,44 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
       {/* Error Overlay */}
       {error && (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/80 p-8">
-          <div className="zen-dialog-shell w-full max-w-[30rem] p-6 text-center">
-            <p className="font-display text-[1.08rem] font-bold text-[#D4AF37]">
+        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/80 p-[2rem]">
+          <div className="zen-dialog-shell w-full max-w-[30rem] p-[1.5rem] text-center">
+            <p className="font-display text-[1.125rem] font-bold text-[#D4AF37]">
               Couldn&apos;t play this stream
             </p>
-            <p className="mt-2 text-[0.78rem] leading-relaxed text-[#9E9B93]">{error}</p>
-            <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+            <p className="mt-[0.5rem] text-[0.875rem] leading-relaxed text-[#9E9B93]">{error}</p>
+            <div className="mt-[1.25rem] flex flex-wrap items-center justify-center">
               <button
                 type="button"
                 data-focusable="true"
                 data-player-retry="true"
                 data-focus-scale="subtle"
                 onClick={() => setAttemptSeq((n) => n + 1)}
-                className="flex items-center gap-2 rounded-[0.65rem] border border-[#D4AF37] bg-[#D4AF37] px-5 py-2.5 text-[0.78rem] font-bold text-[#121212]"
+                className="zen-btn-primary m-[0.375rem] flex h-[2.75rem] items-center px-[1.25rem] text-[0.875rem] font-bold"
               >
-                <RefreshCw className="h-[0.95rem] w-[0.95rem]" />
-                Retry
+                <ZenRefreshIcon className="mr-[0.5rem] h-[1.125rem] w-[1.125rem]" />
+                <span>Retry</span>
               </button>
               <button
                 type="button"
                 data-focusable="true"
                 data-focus-scale="subtle"
                 onClick={handleEngineSwap}
-                className="flex items-center gap-2 rounded-[0.65rem] border border-[#3A352D] bg-[#25231F] px-5 py-2.5 text-[0.78rem] font-semibold text-[#F4F1EA]"
+                className="zen-btn-secondary m-[0.375rem] flex h-[2.75rem] items-center px-[1.25rem] text-[0.875rem] font-semibold"
               >
                 {activeEngine === 'web' ? (
-                  <Cpu className="h-[0.95rem] w-[0.95rem] text-[#D4AF37]" />
+                  <Cpu className="mr-[0.5rem] h-[1.0625rem] w-[1.0625rem] text-[#D4AF37]" />
                 ) : (
-                  <Globe className="h-[0.95rem] w-[0.95rem] text-[#D4AF37]" />
+                  <Globe className="mr-[0.5rem] h-[1.0625rem] w-[1.0625rem] text-[#D4AF37]" />
                 )}
-                Use {activeEngine === 'web' ? 'LG Hardware' : 'Web Player'}
+                <span>Use {activeEngine === 'web' ? 'LG Hardware' : 'Web Player'}</span>
               </button>
               <button
                 type="button"
                 data-focusable="true"
                 data-focus-scale="subtle"
                 onClick={onClose}
-                className="rounded-[0.65rem] border border-[#3A352D] bg-[#25231F] px-5 py-2.5 text-[0.78rem] font-semibold text-[#9E9B93]"
+                className="zen-btn-secondary m-[0.375rem] h-[2.75rem] px-[1.25rem] text-[0.875rem] font-semibold text-[#9E9B93]"
               >
                 Back
               </button>
@@ -778,7 +780,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
       {isLive ? (
         <div
-          className={`fixed left-8 top-8 z-20 flex items-center gap-3 transition-opacity duration-150 ${
+          className={`fixed left-[2rem] top-[2rem] z-20 flex items-center transition-opacity duration-150 ${
             controlsVisible ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
           }`}
         >
@@ -792,9 +794,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               onClose();
             }}
             aria-label="Back"
-            className="flex h-[2.6rem] items-center gap-2 rounded-[0.75rem] border border-[#3A352D] bg-[#141414]/92 px-4 text-[0.78rem] font-semibold text-[#F4F1EA]"
+            className="zen-vod-pill flex h-[3rem] items-center px-[1.125rem] text-[0.875rem] font-semibold text-[#F4F1EA]"
           >
-            <ArrowLeft className="h-[1rem] w-[1rem]" />
+            <ZenBackIcon className="mr-[0.5rem] h-[1.125rem] w-[1.125rem]" />
             <span>Back</span>
           </button>
           <button
@@ -805,9 +807,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               e.stopPropagation();
               cycleFitMode();
             }}
-            className="flex h-[2.6rem] items-center gap-1.5 rounded-[0.75rem] border border-[#3A352D] bg-[#141414]/92 px-4 text-[0.74rem] font-semibold text-[#F4F1EA]"
+            className="zen-vod-pill ml-[0.75rem] flex h-[3rem] items-center px-[1.125rem] text-[0.84375rem] font-semibold text-[#F4F1EA]"
           >
-            <Maximize2 className="h-[0.95rem] w-[0.95rem] text-[#D4AF37]" />
+            <Maximize2 className="mr-[0.45rem] h-[1.0625rem] w-[1.0625rem] text-[#D4AF37]" />
             <span>{FIT_LABELS[fitMode]}</span>
           </button>
         </div>
@@ -815,11 +817,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         <>
           {/* Movies & Shows: Top Scrim & Bar */}
           <div
-            className={`fixed inset-x-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/90 via-black/55 to-transparent px-10 pb-12 pt-8 transition-opacity duration-150 ${
+            className={`fixed inset-x-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/90 via-black/55 to-transparent px-[2.5rem] pb-[3rem] pt-[2rem] transition-opacity duration-150 ${
               controlsVisible ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
             }`}
           >
-            <div className="flex min-w-0 items-center gap-4">
+            <div className="flex min-w-0 items-center">
               <button
                 type="button"
                 data-focusable="true"
@@ -829,23 +831,23 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   onClose();
                 }}
                 aria-label="Back"
-                className="flex h-[2.6rem] w-[2.6rem] shrink-0 items-center justify-center rounded-[0.75rem] border border-[#3A352D] bg-[#181715]/92 text-[#F4F1EA]"
+                className="zen-vod-pill flex h-[3rem] w-[3rem] shrink-0 items-center justify-center text-[#F4F1EA]"
               >
-                <ArrowLeft className="h-[1.15rem] w-[1.15rem]" />
+                <ZenBackIcon className="h-[1.25rem] w-[1.25rem]" />
               </button>
-              <div className="min-w-0">
-                <h1 className="font-arabic truncate font-display text-[1.12rem] font-bold text-[#F4F1EA]">
+              <div className="ml-[1rem] min-w-0">
+                <h1 className="font-arabic truncate font-display text-[1.125rem] font-bold text-[#F4F1EA]">
                   {item.name}
                 </h1>
-                <div className="mt-0.5 flex items-center gap-2 text-[0.68rem] text-[#9E9B93]">
+                <div className="mt-[0.125rem] flex items-center text-[0.78125rem] text-[#9E9B93]">
                   <span>{portal.name}</span>
-                  <span aria-hidden="true">·</span>
+                  <span className="mx-[0.375rem]" aria-hidden="true">·</span>
                   <span>{item.mediaType === 'vod' ? 'Movie' : 'Show'}</span>
                 </div>
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2.5">
+            <div className="flex shrink-0 items-center">
               <button
                 type="button"
                 data-focusable="true"
@@ -854,9 +856,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   e.stopPropagation();
                   cycleFitMode();
                 }}
-                className="flex h-[2.45rem] items-center gap-1.5 rounded-[0.7rem] border border-[#3A352D] bg-[#181715]/92 px-3.5 text-[0.72rem] font-semibold text-[#F4F1EA]"
+                className="zen-vod-pill flex h-[3rem] items-center px-[1rem] text-[0.8125rem] font-semibold text-[#F4F1EA]"
               >
-                <Maximize2 className="h-[0.9rem] w-[0.9rem] text-[#D4AF37]" />
+                <Maximize2 className="mr-[0.45rem] h-[1rem] w-[1rem] text-[#D4AF37]" />
                 <span>{FIT_LABELS[fitMode]}</span>
               </button>
               <button
@@ -867,12 +869,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   e.stopPropagation();
                   handleEngineSwap();
                 }}
-                className="flex h-[2.45rem] items-center gap-2 rounded-[0.7rem] border border-[#3A352D] bg-[#181715]/92 px-3.5 text-[0.72rem] font-semibold text-[#F4F1EA]"
+                className="zen-vod-pill ml-[0.625rem] flex h-[3rem] items-center px-[1rem] text-[0.8125rem] font-semibold text-[#F4F1EA]"
               >
                 {activeEngine === 'lg-hardware' ? (
-                  <Cpu className="h-[0.9rem] w-[0.9rem] text-[#D4AF37]" />
+                  <Cpu className="mr-[0.45rem] h-[1rem] w-[1rem] text-[#D4AF37]" />
                 ) : (
-                  <Globe className="h-[0.9rem] w-[0.9rem] text-[#D4AF37]" />
+                  <Globe className="mr-[0.45rem] h-[1rem] w-[1rem] text-[#D4AF37]" />
                 )}
                 <span>{activeEngine === 'lg-hardware' ? 'LG Hardware' : 'Web Player'}</span>
               </button>
@@ -885,16 +887,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   setAttemptSeq((n) => n + 1);
                 }}
                 aria-label="Reload stream"
-                className="flex h-[2.45rem] w-[2.45rem] items-center justify-center rounded-[0.7rem] border border-[#3A352D] bg-[#181715]/92 text-[#F4F1EA]"
+                className="zen-vod-pill ml-[0.625rem] flex h-[3rem] w-[3rem] items-center justify-center text-[#F4F1EA]"
               >
-                <RefreshCw className="h-[0.95rem] w-[0.95rem]" />
+                <ZenRefreshIcon className="h-[1.25rem] w-[1.25rem]" />
               </button>
             </div>
           </div>
 
           {/* 1:1 ZenTV view_vod_controller Center Transport Cluster (-10s | Play/Pause | +10s) */}
           <div
-            className={`fixed inset-0 z-10 flex items-center justify-center gap-8 transition-opacity duration-150 ${
+            className={`fixed inset-0 z-10 flex items-center justify-center transition-opacity duration-150 ${
               controlsVisible && !error ? 'pointer-events-none opacity-100' : 'pointer-events-none opacity-0'
             }`}
           >
@@ -907,12 +909,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 seekBy(-10);
               }}
               aria-label="Rewind 10 seconds"
-              className={`flex h-[3.5rem] w-[3.5rem] flex-col items-center justify-center rounded-full border border-[#3A352D] bg-[#181715]/90 text-[#F4F1EA] ${
+              className={`zen-vod-pill flex h-[3.75rem] w-[3.75rem] items-center justify-center text-[#F4F1EA] ${
                 controlsVisible && !error ? 'pointer-events-auto' : 'pointer-events-none'
               }`}
             >
-              <RotateCcw className="h-[1.15rem] w-[1.15rem]" />
-              <span className="mt-0.5 text-[0.55rem] font-bold tabular-nums text-[#D4AF37]">-10</span>
+              <ZenRew10Icon className="h-[1.75rem] w-[1.75rem]" />
             </button>
 
             <button
@@ -925,14 +926,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 togglePlay();
               }}
               aria-label={isPlaying ? 'Pause' : 'Play'}
-              className={`flex h-[4.6rem] w-[4.6rem] items-center justify-center rounded-full border-2 border-[#FFE074] bg-[#D4AF37] text-[#121212] shadow-2xl ${
+              className={`mx-[2rem] flex h-[4.75rem] w-[4.75rem] items-center justify-center rounded-full border-2 border-[#FFE074] bg-[#D4AF37] text-[#121212] shadow-2xl ${
                 controlsVisible && !error ? 'pointer-events-auto' : 'pointer-events-none'
               }`}
             >
               {isPlaying ? (
-                <Pause className="h-[1.9rem] w-[1.9rem] fill-[#121212]" />
+                <ZenPauseIcon className="h-[2rem] w-[2rem]" />
               ) : (
-                <Play className="h-[1.9rem] w-[1.9rem] translate-x-0.5 fill-[#121212]" />
+                <ZenPlayIcon className="h-[2rem] w-[2rem] translate-x-0.5" />
               )}
             </button>
 
@@ -945,30 +946,29 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 seekBy(10);
               }}
               aria-label="Forward 10 seconds"
-              className={`flex h-[3.5rem] w-[3.5rem] flex-col items-center justify-center rounded-full border border-[#3A352D] bg-[#181715]/90 text-[#F4F1EA] ${
+              className={`zen-vod-pill flex h-[3.75rem] w-[3.75rem] items-center justify-center text-[#F4F1EA] ${
                 controlsVisible && !error ? 'pointer-events-auto' : 'pointer-events-none'
               }`}
             >
-              <RotateCw className="h-[1.15rem] w-[1.15rem]" />
-              <span className="mt-0.5 text-[0.55rem] font-bold tabular-nums text-[#D4AF37]">+10</span>
+              <ZenFfwd10Icon className="h-[1.75rem] w-[1.75rem]" />
             </button>
           </div>
 
           {/* Bottom Timeline Scrubber & Mute */}
           <div
-            className={`fixed inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/92 via-black/60 to-transparent px-10 pb-8 pt-14 transition-opacity duration-150 ${
+            className={`fixed inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/92 via-black/60 to-transparent px-[2.5rem] pb-[2rem] pt-[3.5rem] transition-opacity duration-150 ${
               controlsVisible ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
             }`}
           >
-            <div className="flex items-center gap-4">
-              <span className="w-[4rem] text-right font-mono text-[0.72rem] tabular-nums text-[#F4F1EA]">
+            <div className="flex items-center">
+              <span className="mr-[1rem] w-[4.25rem] text-right font-mono text-[0.8125rem] tabular-nums text-[#F4F1EA]">
                 {formatTime(currentTime)}
               </span>
               <div
                 onClick={handleSeekBarClick}
-                className="relative flex h-[1.5rem] flex-1 cursor-pointer items-center"
+                className="relative flex h-[1.75rem] flex-1 cursor-pointer items-center"
               >
-                <div className="h-[0.35rem] w-full overflow-hidden rounded-full bg-white/20">
+                <div className="h-[0.375rem] w-full overflow-hidden rounded-full bg-white/20">
                   <div
                     className="h-full bg-[#D4AF37]"
                     style={{ width: `${progressPct}%` }}
@@ -976,11 +976,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 </div>
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute top-1/2 h-[0.85rem] w-[0.85rem] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#FFE074] shadow-md"
+                  className="pointer-events-none absolute top-1/2 h-[0.9375rem] w-[0.9375rem] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#FFE074] shadow-md"
                   style={{ left: `${progressPct}%` }}
                 />
               </div>
-              <span className="w-[4rem] font-mono text-[0.72rem] tabular-nums text-[#9E9B93]">
+              <span className="ml-[1rem] w-[4.25rem] font-mono text-[0.8125rem] tabular-nums text-[#9E9B93]">
                 {formatTime(duration)}
               </span>
               <button
@@ -992,12 +992,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   toggleMute();
                 }}
                 aria-label={isMuted ? 'Unmute' : 'Mute'}
-                className="flex h-[2.45rem] w-[2.45rem] shrink-0 items-center justify-center rounded-[0.7rem] border border-[#3A352D] bg-[#181715]/92 text-[#F4F1EA]"
+                className="zen-vod-pill ml-[1rem] flex h-[3rem] w-[3rem] shrink-0 items-center justify-center text-[#F4F1EA]"
               >
                 {isMuted ? (
-                  <VolumeX className="h-[1rem] w-[1rem] text-[#E05353]" />
+                  <VolumeX className="h-[1.125rem] w-[1.125rem] text-[#E05353]" />
                 ) : (
-                  <Volume2 className="h-[1rem] w-[1rem]" />
+                  <Volume2 className="h-[1.125rem] w-[1.125rem]" />
                 )}
               </button>
             </div>

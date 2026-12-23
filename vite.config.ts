@@ -8,7 +8,7 @@ import {defineConfig} from 'vite';
  * and `../brand/` paths so LG webOS `file://` packaging resolves them reliably.
  */
 function rewriteCssAssetUrlsForFileProtocol(css: string): string {
-  return css.replace(/url\((["']?)(?:\.\/|\/)(fonts|brand)\//g, 'url($1../$2/');
+  return css.replace(/url\((["']?)(?:\.\/|\/)(fonts|brand|icons)\//g, 'url($1../$2/');
 }
 
 function extractInlineViteStyle(jsCode: string): {patchedJs: string; extractedCss: string} {
@@ -123,7 +123,7 @@ export default defineConfig(() => {
               );
             }
             // Normalize root-relative stylesheet/icon links to ./ relative paths for file://
-            html = html.replace(/(href|src)="\/(assets|brand|fonts)\//gi, '$1="./$2/');
+            html = html.replace(/(href|src)="\/(assets|brand|fonts|icons)\//gi, '$1="./$2/');
             html = html.replace(/\s+crossorigin(?:="[^"]*")?/gi, '');
             fs.writeFileSync(distHtml, html, 'utf8');
           }

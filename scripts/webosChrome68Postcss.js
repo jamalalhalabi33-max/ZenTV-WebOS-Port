@@ -155,6 +155,13 @@ function expandLogicalProps(rule) {
       if (!hasWebkit) {
         node.cloneBefore({ prop: '-webkit-appearance', value: val, important: node.important });
       }
+    } else if (/\brgb\(\s*\d+\s+\d+\s+\d+\s*(?:\/|\))/i.test(val)) {
+      node.value = val
+        .replace(
+          /\brgb\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\/\s*([^)]+)\)/gi,
+          'rgba($1, $2, $3, $4)'
+        )
+        .replace(/\brgb\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\)/gi, 'rgb($1, $2, $3)');
     }
   }
 }

@@ -27,10 +27,29 @@ function detectFlexGapSupport(): void {
   }
 }
 
+function syncTvRootScale(): void {
+  try {
+    const w = window.innerWidth || document.documentElement.clientWidth || 1920;
+    const h = window.innerHeight || document.documentElement.clientHeight || 1080;
+    // Android TV baseline virtual canvas is 960dp x 540dp (1 CSS rem = 16dp):
+    // 1280x720 -> 21.33px | 1920x1080 -> 32px | 3840x2160 (LG OLED55CX6LA) -> 64px
+    const scale = Math.min(w / 960, h / 540);
+    const rootPx = Math.max(14, scale * 16);
+    document.documentElement.style.fontSize = `${rootPx.toFixed(2)}px`;
+  } catch {
+    // Fall back to @media CSS scaling
+  }
+}
+
 if (typeof document !== 'undefined') {
   detectFlexGapSupport();
+  syncTvRootScale();
   if (isWebOsRuntime()) {
     document.documentElement.classList.add('zen-tv-scale');
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', syncTvRootScale);
+    window.addEventListener('orientationchange', syncTvRootScale);
   }
 }
 

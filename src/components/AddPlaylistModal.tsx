@@ -93,9 +93,9 @@ export const AddPlaylistModal: React.FC<AddPlaylistModalProps> = ({
       disableBackdropClose={loading}
       onClose={onClose}
     >
-      <form onSubmit={handleSubmit} className="space-y-3.5">
+      <form onSubmit={handleSubmit} className="space-y-[0.875rem]">
         <div>
-          <label className="mb-1.5 block text-[0.68rem] font-semibold text-[#D5D1C8]">
+          <label className="mb-[0.375rem] block text-[0.8125rem] font-bold text-[#9E9B93]">
             Playlist URL (.m3u / .m3u8)
           </label>
           <input
@@ -105,12 +105,12 @@ export const AddPlaylistModal: React.FC<AddPlaylistModalProps> = ({
             placeholder="https://example.com/playlist.m3u"
             data-focusable="true"
             data-modal-initial="true"
-            className="h-[2.6rem] w-full rounded-[0.6rem] border border-[#3A352D] bg-[#131210] px-3.5 text-[0.76rem] text-[#F4F1EA] placeholder-[#68655E]"
+            className="h-[2.875rem] w-full rounded-[0.625rem] border border-[#3A352D] bg-[#131210] px-[0.875rem] text-[0.875rem] text-[#F4F1EA] placeholder-[#68655E]"
           />
         </div>
 
         <div>
-          <label className="mb-1.5 block text-[0.68rem] font-semibold text-[#D5D1C8]">
+          <label className="mb-[0.375rem] block text-[0.8125rem] font-bold text-[#9E9B93]">
             Playlist Name (Optional)
           </label>
           <input
@@ -119,25 +119,25 @@ export const AddPlaylistModal: React.FC<AddPlaylistModalProps> = ({
             onChange={(e) => setName(e.target.value)}
             placeholder="My IPTV Playlist"
             data-focusable="true"
-            className="h-[2.6rem] w-full rounded-[0.6rem] border border-[#3A352D] bg-[#131210] px-3.5 text-[0.76rem] text-[#F4F1EA] placeholder-[#68655E]"
+            className="h-[2.875rem] w-full rounded-[0.625rem] border border-[#3A352D] bg-[#131210] px-[0.875rem] text-[0.875rem] text-[#F4F1EA] placeholder-[#68655E]"
           />
         </div>
 
         {error && (
-          <div className="flex items-start gap-2.5 rounded-[0.6rem] border border-[#E05353]/40 bg-[#2D1818] px-3.5 py-2.5 text-[0.7rem] text-[#F4B4B4]">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#E05353]" />
+          <div className="flex items-start rounded-[0.625rem] border border-[#E05353]/40 bg-[#2D1818] px-[0.875rem] py-[0.625rem] text-[0.8125rem] text-[#F4B4B4]">
+            <AlertCircle className="mr-[0.625rem] mt-[0.125rem] h-[1rem] w-[1rem] shrink-0 text-[#E05353]" />
             <span>{error}</span>
           </div>
         )}
 
-        <div className="flex items-center justify-end gap-2.5 pt-2">
+        <div className="flex items-center justify-end pt-[0.5rem]">
           <button
             type="button"
             data-focusable="true"
             data-focus-scale="subtle"
             disabled={loading}
             onClick={onClose}
-            className="min-w-[6rem] rounded-[0.6rem] border border-[#3A352D] bg-[#25231F] px-5 py-2.5 text-[0.76rem] font-semibold text-[#F4F1EA] disabled:opacity-50"
+            className="zen-btn-secondary h-[2.75rem] min-w-[6.25rem] px-[1.25rem] text-[0.875rem] font-bold disabled:opacity-50"
           >
             Cancel
           </button>
@@ -146,10 +146,10 @@ export const AddPlaylistModal: React.FC<AddPlaylistModalProps> = ({
             data-focusable="true"
             data-focus-scale="subtle"
             disabled={loading}
-            className="flex min-w-[7rem] items-center justify-center gap-2 rounded-[0.6rem] border border-[#D4AF37] bg-[#D4AF37] px-5 py-2.5 text-[0.76rem] font-bold text-[#121212] disabled:opacity-60"
+            className="zen-btn-primary ml-[0.625rem] flex h-[2.75rem] min-w-[7.5rem] items-center justify-center px-[1.25rem] text-[0.875rem] font-bold disabled:opacity-60"
           >
-            {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-            {loading ? 'Loading…' : editingPlaylist ? 'Save Changes' : 'Add Playlist'}
+            {loading && <Loader2 className="mr-[0.5rem] h-[1rem] w-[1rem] animate-spin" />}
+            {loading ? 'Loading…' : editingPlaylist ? 'Save' : 'Add Playlist'}
           </button>
         </div>
       </form>

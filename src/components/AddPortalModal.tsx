@@ -68,11 +68,11 @@ export const AddPortalModal: React.FC<AddPortalModalProps> = ({
     const cleanUrl = portalUrl.trim();
     const cleanMac = macAddress.trim().toUpperCase();
     if (!cleanUrl) {
-      setError('Portal URL required.');
+      setError('Enter a valid portal URL.');
       return;
     }
     if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(cleanMac)) {
-      setError('Invalid MAC address.');
+      setError('Enter a valid MAC address (e.g. 00:1A:79:11:22:33).');
       return;
     }
 
@@ -110,27 +110,25 @@ export const AddPortalModal: React.FC<AddPortalModalProps> = ({
       disableBackdropClose={testing}
       onClose={onClose}
     >
-      <form onSubmit={handleSubmit} className="space-y-3.5">
-        {/* Row 1: Full-width Portal URL (1:1 Screenshot_20261221_172042_ZenTV) */}
+      <form onSubmit={handleSubmit} className="space-y-[0.875rem]">
         <div>
-          <label className="mb-1.5 block text-[0.68rem] font-semibold text-[#D5D1C8]">
+          <label className="mb-[0.375rem] block text-[0.8125rem] font-bold text-[#9E9B93]">
             Portal URL
           </label>
           <input
             type="text"
             value={portalUrl}
             onChange={(e) => setPortalUrl(e.target.value)}
-            placeholder="http://portal.example.com/c/"
+            placeholder="http://example.com:8080/c/"
             data-focusable="true"
             data-modal-initial="true"
-            className="h-[2.6rem] w-full rounded-[0.6rem] border border-[#3A352D] bg-[#131210] px-3.5 text-[0.76rem] text-[#F4F1EA] placeholder-[#68655E]"
+            className="h-[2.875rem] w-full rounded-[0.625rem] border border-[#3A352D] bg-[#131210] px-[0.875rem] text-[0.875rem] text-[#F4F1EA] placeholder-[#68655E]"
           />
         </div>
 
-        {/* Row 2: 2-column MAC Address (left) + Portal Name Optional (right) */}
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-2 gap-[0.75rem]">
           <div>
-            <label className="mb-1.5 block text-[0.68rem] font-semibold text-[#D5D1C8]">
+            <label className="mb-[0.375rem] block text-[0.8125rem] font-bold text-[#9E9B93]">
               MAC Address
             </label>
             <input
@@ -139,11 +137,11 @@ export const AddPortalModal: React.FC<AddPortalModalProps> = ({
               onChange={(e) => setMacAddress(formatMacInput(e.target.value))}
               placeholder="00:1A:79:XX:XX:XX"
               data-focusable="true"
-              className="h-[2.6rem] w-full rounded-[0.6rem] border border-[#3A352D] bg-[#131210] px-3.5 font-mono text-[0.76rem] tracking-wide text-[#F4F1EA] placeholder-[#68655E]"
+              className="h-[2.875rem] w-full rounded-[0.625rem] border border-[#3A352D] bg-[#131210] px-[0.875rem] font-mono text-[0.875rem] tracking-wide text-[#F4F1EA] placeholder-[#68655E]"
             />
           </div>
           <div>
-            <label className="mb-1.5 block text-[0.68rem] font-semibold text-[#D5D1C8]">
+            <label className="mb-[0.375rem] block text-[0.8125rem] font-bold text-[#9E9B93]">
               Portal Name (Optional)
             </label>
             <input
@@ -152,26 +150,26 @@ export const AddPortalModal: React.FC<AddPortalModalProps> = ({
               onChange={(e) => setName(e.target.value)}
               placeholder="My Portal"
               data-focusable="true"
-              className="h-[2.6rem] w-full rounded-[0.6rem] border border-[#3A352D] bg-[#131210] px-3.5 text-[0.76rem] text-[#F4F1EA] placeholder-[#68655E]"
+              className="h-[2.875rem] w-full rounded-[0.625rem] border border-[#3A352D] bg-[#131210] px-[0.875rem] text-[0.875rem] text-[#F4F1EA] placeholder-[#68655E]"
             />
           </div>
         </div>
 
         {error && (
-          <div className="flex items-start gap-2.5 rounded-[0.6rem] border border-[#E05353]/40 bg-[#2D1818] px-3.5 py-2.5 text-[0.7rem] text-[#F4B4B4]">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#E05353]" />
+          <div className="flex items-start rounded-[0.625rem] border border-[#E05353]/40 bg-[#2D1818] px-[0.875rem] py-[0.625rem] text-[0.8125rem] text-[#F4B4B4]">
+            <AlertCircle className="mr-[0.625rem] mt-[0.125rem] h-[1rem] w-[1rem] shrink-0 text-[#E05353]" />
             <span>{error}</span>
           </div>
         )}
 
-        <div className="flex items-center justify-end gap-2.5 pt-2">
+        <div className="flex items-center justify-end pt-[0.5rem]">
           <button
             type="button"
             data-focusable="true"
             data-focus-scale="subtle"
             disabled={testing}
             onClick={onClose}
-            className="min-w-[6rem] rounded-[0.6rem] border border-[#3A352D] bg-[#25231F] px-5 py-2.5 text-[0.76rem] font-semibold text-[#F4F1EA] disabled:opacity-50"
+            className="zen-btn-secondary h-[2.75rem] min-w-[6.25rem] px-[1.25rem] text-[0.875rem] font-bold disabled:opacity-50"
           >
             Cancel
           </button>
@@ -180,10 +178,10 @@ export const AddPortalModal: React.FC<AddPortalModalProps> = ({
             data-focusable="true"
             data-focus-scale="subtle"
             disabled={testing}
-            className="flex min-w-[7rem] items-center justify-center gap-2 rounded-[0.6rem] border border-[#D4AF37] bg-[#D4AF37] px-5 py-2.5 text-[0.76rem] font-bold text-[#121212] disabled:opacity-60"
+            className="zen-btn-primary ml-[0.625rem] flex h-[2.75rem] min-w-[7.5rem] items-center justify-center px-[1.25rem] text-[0.875rem] font-bold disabled:opacity-60"
           >
-            {testing && <Loader2 className="h-4 w-4 animate-spin" />}
-            {testing ? 'Connecting…' : editingPortal ? 'Save Changes' : 'Add Portal'}
+            {testing && <Loader2 className="mr-[0.5rem] h-[1rem] w-[1rem] animate-spin" />}
+            {testing ? 'Connecting…' : editingPortal ? 'Save' : 'Add Portal'}
           </button>
         </div>
       </form>

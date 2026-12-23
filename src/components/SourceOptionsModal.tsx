@@ -1,12 +1,13 @@
 import React, { useEffect } from 'react';
-import { Pencil, Settings2, Trash2 } from 'lucide-react';
 import { focusFirstInScope } from '../lib/dpad';
 import { ZenDialog, ZenDialogFooter, ZenDialogMenuOption } from './ZenDialog';
+import { ZenChangeUrlPngIcon, ZenDeleteIcon, ZenEditIcon } from './ZenIcons';
 
 interface SourceOptionsModalProps {
   open: boolean;
   sourceName: string;
   sourceTypeLabel: string;
+  isPortal?: boolean;
   onRename: () => void;
   onEdit: () => void;
   onDelete: () => void;
@@ -17,6 +18,7 @@ export const SourceOptionsModal: React.FC<SourceOptionsModalProps> = ({
   open,
   sourceName,
   sourceTypeLabel,
+  isPortal = true,
   onRename,
   onEdit,
   onDelete,
@@ -33,27 +35,26 @@ export const SourceOptionsModal: React.FC<SourceOptionsModalProps> = ({
       open={open}
       title={sourceName}
       subtitle={sourceTypeLabel}
-      maxWidthClass="max-w-[29rem]"
+      maxWidthClass="max-w-[30rem]"
       onClose={onClose}
     >
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="space-y-[0.5rem]">
         <ZenDialogMenuOption
-          label="Rename"
-          icon={<Pencil className="h-[0.95rem] w-[0.95rem]" />}
+          label={isPortal ? 'Rename portal' : 'Rename playlist'}
+          icon={<ZenEditIcon className="h-[1.125rem] w-[1.125rem]" />}
           onClick={onRename}
           initialFocus
         />
         <ZenDialogMenuOption
-          label="Edit URL & details"
-          icon={<Settings2 className="h-[0.95rem] w-[0.95rem]" />}
+          label={isPortal ? 'Change portal URL & MAC' : 'Change playlist URL'}
+          icon={<ZenChangeUrlPngIcon className="h-[1.125rem] w-[1.125rem]" />}
           onClick={onEdit}
         />
         <ZenDialogMenuOption
-          label="Remove source"
-          icon={<Trash2 className="h-[0.95rem] w-[0.95rem]" />}
+          label={isPortal ? 'Delete portal' : 'Delete playlist'}
+          icon={<ZenDeleteIcon className="h-[1.125rem] w-[1.125rem]" />}
           onClick={onDelete}
           danger
-          fullWidth
         />
       </div>
 

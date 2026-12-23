@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Loader2, Play, RefreshCw, Star } from 'lucide-react';
+import { Loader2, Play } from 'lucide-react';
 import type {
   FavoriteCategory,
   StalkerFavorite,
@@ -14,6 +14,7 @@ import { filterAndRank } from '../lib/searchMatcher';
 import { useLongPress } from '../hooks/useLongPress';
 import { MediaImage } from './MediaImage';
 import { VirtualGrid } from './VirtualGrid';
+import { ZenBackIcon, ZenRefreshIcon, ZenStarFilledIcon } from './ZenIcons';
 
 interface FavoritesCategoryViewProps {
   favCategory: FavoriteCategory;
@@ -33,13 +34,12 @@ const favCatListCache = new Map<
 
 const FavCatChannelCard: React.FC<{
   item: StalkerMediaItem;
-  imgUrl: string | null;
   isFav: boolean;
   focusKey: string;
   isDefault: boolean;
   onOpen: () => void;
   onLongPress: () => void;
-}> = React.memo(({ item, imgUrl, isFav, focusKey, isDefault, onOpen, onLongPress }) => {
+}> = React.memo(({ item, isFav, focusKey, isDefault, onOpen, onLongPress }) => {
   const handlers = useLongPress(onOpen, onLongPress);
   return (
     <button
@@ -49,25 +49,20 @@ const FavCatChannelCard: React.FC<{
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
       {...handlers}
-      className={`relative flex h-[11.75rem] w-full flex-col rounded-[0.95rem] border p-3 text-left ${
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onLongPress();
+      }}
+      className={`relative flex h-[4.25rem] w-full items-center justify-center rounded-[1.25rem] border px-[0.875rem] py-[0.75rem] text-center ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
-      <div className="mb-2.5 flex h-[5.75rem] w-full shrink-0 items-center justify-center overflow-hidden rounded-[0.75rem] bg-[#141311] p-2.5">
-        <MediaImage src={imgUrl} alt={item.name} mediaType="itv" fit="contain" />
-      </div>
-      <div className="font-arabic line-clamp-2 min-h-[2.15rem] text-center text-[0.76rem] font-bold leading-snug text-[#F4F1EA]">
+      <div className="font-arabic line-clamp-2 w-full px-[0.5rem] text-center text-[0.84375rem] font-bold leading-[1.15] text-[#F4F1EA]">
         {item.name}
       </div>
-      <div className="mt-auto pt-1 text-center text-[0.62rem] tabular-nums text-[#7A7872]">
-        {item.number ? `CH ${item.number}` : 'Live TV'}
-      </div>
       {isFav && (
-        <span
-          aria-hidden="true"
-          className="absolute right-2.5 top-2.5 flex h-[1.45rem] w-[1.45rem] items-center justify-center rounded-full bg-[#121212]/85"
-        >
-          <Star className="h-[0.8rem] w-[0.8rem] fill-[#D4AF37] text-[#D4AF37]" />
+        <span aria-hidden="true" className="absolute right-[0.625rem] top-[0.5rem]">
+          <ZenStarFilledIcon className="h-[0.875rem] w-[0.875rem] text-[#D4AF37]" />
         </span>
       )}
     </button>
@@ -93,31 +88,28 @@ const FavCatPosterCard: React.FC<{
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
       {...handlers}
-      className={`relative flex h-[16.5rem] w-full flex-col rounded-[0.95rem] border p-2.5 text-center ${
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onLongPress();
+      }}
+      className={`relative flex h-[15.5rem] w-full flex-col items-center rounded-[1.25rem] border px-[0.5rem] pb-[0.625rem] pt-[0.5rem] text-center ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
-      <div className="flex h-[11.2rem] w-full shrink-0 items-center justify-center overflow-hidden rounded-[0.75rem] bg-[#141311] p-1.5">
+      <div className="zen-logo-vignette flex h-[10.875rem] w-full shrink-0 items-center justify-center overflow-hidden p-[0.125rem]">
         <MediaImage src={imgUrl} alt={item.name} mediaType={mediaType} fit="contain" />
       </div>
-      <div className="mt-2 flex flex-1 flex-col justify-between px-1 pb-0.5">
-        <div className="font-arabic line-clamp-2 min-h-[2.1rem] text-[0.74rem] font-bold leading-snug text-[#F4F1EA]">
+      <div className="mt-[0.5rem] flex w-full flex-1 flex-col justify-center px-[0.25rem]">
+        <div className="font-arabic line-clamp-2 text-center text-[0.8125rem] font-bold leading-[1.12] text-[#F4F1EA]">
           {item.name}
         </div>
-        {(item.year || item.rating) && (
-          <div className="mt-0.5 flex items-center justify-center gap-1.5 text-[0.62rem] tabular-nums text-[#9E9B93]">
-            {item.year && <span>{item.year}</span>}
-            {item.year && item.rating && <span aria-hidden="true">·</span>}
-            {item.rating && <span className="text-[#D4AF37]">{item.rating}</span>}
-          </div>
-        )}
       </div>
       {isFav && (
         <span
           aria-hidden="true"
-          className="absolute right-3 top-3 flex h-[1.45rem] w-[1.45rem] items-center justify-center rounded-full bg-[#121212]/85"
+          className="absolute right-[0.625rem] top-[0.625rem] flex h-[1.375rem] w-[1.375rem] items-center justify-center rounded-[0.375rem] border border-[#D4AF37] bg-[#262215]"
         >
-          <Star className="h-[0.8rem] w-[0.8rem] fill-[#D4AF37] text-[#D4AF37]" />
+          <ZenStarFilledIcon className="h-[0.875rem] w-[0.875rem] text-[#D4AF37]" />
         </span>
       )}
     </button>
@@ -280,7 +272,7 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [favCategory.id, activeShow?.id, activeSeason?.id, searchQuery]);
 
-  const { visibleItems, hiddenUltraHdCount } = useMemo(() => {
+  const { visibleItems } = useMemo(() => {
     let base = items;
     if (searchQuery.trim() && !activeShow) {
       const cached = favCatListCache.get(`${favCategory.id}::`);
@@ -310,9 +302,9 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
     }
     if (favCategory.hide4k8k && favCategory.mediaType === 'itv' && !activeShow) {
       const filtered = filterOut4kAnd8k(base);
-      return { visibleItems: filtered.kept, hiddenUltraHdCount: filtered.removedCount };
+      return { visibleItems: filtered.kept };
     }
-    return { visibleItems: base, hiddenUltraHdCount: 0 };
+    return { visibleItems: base };
   }, [items, searchQuery, activeShow, favCategory.id, favCategory.hide4k8k, favCategory.mediaType]);
 
   const handleBack = useCallback(() => {
@@ -363,92 +355,74 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
   const hasCustomColor = Boolean(favCategory.colorKey);
 
   return (
-    <div className="zen-fade-in flex h-full flex-col overflow-hidden">
-      <div
-        className="flex shrink-0 items-center justify-between gap-4 border-b border-[#2B2823] px-8 py-4"
-        style={
-          hasCustomColor
-            ? { borderBottomColor: colorPreset.cardStrokeColor }
-            : undefined
-        }
-      >
-        <div className="flex min-w-0 items-center gap-3.5">
+    <div className="zen-fade-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]">
+      <div className="mb-[0.625rem] flex min-h-[2.875rem] shrink-0 items-center justify-between">
+        <div className="flex min-w-0 flex-1 items-center">
           <button
             type="button"
             data-focusable="true"
             data-focus-scale="subtle"
             onClick={handleBack}
-            aria-label="Back to Favorites"
-            className="flex h-[2.6rem] w-[2.6rem] shrink-0 items-center justify-center rounded-[0.75rem] border border-[#2C2C2C] bg-[#1C1A17] text-[#F4F1EA]"
+            aria-label="Back"
+            className="zen-btn-secondary mr-[0.75rem] flex h-[2.375rem] shrink-0 items-center px-[0.875rem]"
           >
-            <ArrowLeft className="h-[1.15rem] w-[1.15rem]" />
+            <ZenBackIcon className="h-[1rem] w-[1rem]" />
+            <span className="ml-[0.375rem] text-[0.75rem] font-bold text-[#9E9B93]">Favorites</span>
           </button>
-          <div className="min-w-0">
-            <h1 className="font-arabic truncate font-display text-[1.25rem] font-bold text-[#F4F1EA]">
-              {heading}
-            </h1>
-            <div className="mt-0.5 flex items-center gap-2 text-[0.68rem] text-[#9E9B93]">
-              <span>Favorites</span>
-              <span aria-hidden="true">·</span>
-              <span className="truncate">{favCategory.portalName}</span>
-              {totalItems > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">{visibleItems.length.toLocaleString()}</span>
-                </>
-              )}
-              {hiddenUltraHdCount > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-[#D4AF37]">{hiddenUltraHdCount} 4K/8K hidden</span>
-                </>
-              )}
-            </div>
-          </div>
+          <h1
+            className="font-arabic min-w-0 flex-1 truncate font-display text-[1.125rem] font-bold text-[#F4F1EA]"
+            style={hasCustomColor ? { color: colorPreset.titleTextColor } : undefined}
+          >
+            {heading}
+          </h1>
+          {totalItems > 0 && (
+            <span className="ml-[0.625rem] flex h-[1.375rem] shrink-0 items-center rounded-[0.375rem] border border-[#D4AF37] bg-[#262215] px-[0.5625rem] text-[0.6875rem] font-bold tabular-nums text-[#D4AF37]">
+              {visibleItems.length.toLocaleString()}
+            </span>
+          )}
         </div>
 
         <button
           type="button"
           data-focusable="true"
           data-focus-scale="subtle"
+          aria-label="Refresh"
           onClick={() => void loadList(1, false, true)}
-          className="flex h-[2.55rem] shrink-0 items-center gap-2 rounded-[0.75rem] border border-[#2C2C2C] bg-[#1C1A17] px-4 text-[0.78rem] font-semibold text-[#F4F1EA]"
+          className="zen-add-square ml-[0.75rem] flex h-[2.875rem] w-[2.875rem] shrink-0 items-center justify-center text-[#D4AF37]"
         >
-          <RefreshCw className={`h-[0.95rem] w-[0.95rem] text-[#D4AF37] ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh</span>
+          <ZenRefreshIcon className={`h-[1.375rem] w-[1.375rem] ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
-      <div ref={scrollRef} className="zen-scroll min-h-0 flex-1 px-8 py-5">
+      <div ref={scrollRef} className="zen-scroll min-h-0 flex-1 pb-[1.5rem] pt-[0.25rem]">
         {error && (
-          <div className="mb-5 rounded-[0.9rem] border border-[#E05353]/40 bg-[#2D1818] px-5 py-4 text-[0.78rem] text-[#F4B4B4]">
+          <div className="mb-[0.875rem] rounded-[0.75rem] border border-[#E05353]/40 bg-[#2D1818] px-[1rem] py-[0.75rem] text-[0.8125rem] text-[#F4B4B4]">
             {error}
           </div>
         )}
 
         {loading && visibleItems.length === 0 ? (
-          <div className="flex h-[15rem] flex-col items-center justify-center gap-3 text-[#9E9B93]">
-            <Loader2 className="h-[2rem] w-[2rem] animate-spin text-[#D4AF37]" />
-            <span className="text-[0.82rem]">Loading {heading}…</span>
+          <div className="flex h-[15rem] flex-col items-center justify-center text-[#9E9B93]">
+            <Loader2 className="h-[2.25rem] w-[2.25rem] animate-spin text-[#D4AF37]" />
+            <span className="mt-[0.75rem] text-[0.875rem]">Loading {heading}…</span>
           </div>
         ) : visibleItems.length === 0 ? (
-          <div className="flex h-[15rem] flex-col items-center justify-center rounded-[1rem] border border-[#2B2823] bg-[#1C1A17] text-center">
-            <p className="text-[0.95rem] font-semibold text-[#F4F1EA]">No results</p>
+          <div className="flex h-[15rem] flex-col items-center justify-center text-center">
+            <p className="font-display text-[1rem] font-bold text-[#F4F1EA]">No channels here</p>
           </div>
         ) : favCategory.mediaType === 'itv' ? (
           <VirtualGrid
             items={visibleItems}
-            rowHeightRem={11.75}
-            gapRem={0.95}
+            rowHeightRem={4.25}
+            gapRem={0.5}
             scrollContainerRef={scrollRef}
-            getColumns={(w) => (w >= 980 ? 4 : w >= 700 ? 3 : 2)}
+            getColumns={(_px, dp) => ((dp ?? 738) >= 680 ? 3 : (dp ?? 738) >= 400 ? 2 : 1)}
             getItemKey={(item) => `${item.id}_${item.cmd}`}
             getFocusKey={(item) => `favcat-item:${item.id}:${item.seriesNumber || 0}`}
             initialFocusKey={recallFocus(scopeKey)}
             renderItem={(item, idx) => (
               <FavCatChannelCard
                 item={item}
-                imgUrl={getProxiedImageUrl(item.logoUrl, portal)}
                 isFav={favItemKeys.has(`${item.mediaType}|${item.id}`)}
                 focusKey={`favcat-item:${item.id}:${item.seriesNumber || 0}`}
                 isDefault={idx === 0}
@@ -460,8 +434,8 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
         ) : activeShow && (activeSeason || activeShow.seriesNumbers?.length) ? (
           <VirtualGrid
             items={visibleItems}
-            rowHeightRem={4.2}
-            gapRem={0.65}
+            rowHeightRem={4.25}
+            gapRem={0.5}
             scrollContainerRef={scrollRef}
             getColumns={() => 1}
             getItemKey={(item) => `${item.id}_${item.seriesNumber || 0}`}
@@ -475,30 +449,32 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
                 data-focus-default={idx === 0 ? 'true' : undefined}
                 data-focus-scale="subtle"
                 onClick={() => handleActivate(item, visibleItems)}
-                className="flex h-[4.2rem] w-full items-center justify-between gap-4 rounded-[0.85rem] border border-[#2C2C2C] bg-[#1E1E1E] px-4 text-left"
+                className="flex h-[4.25rem] w-full items-center justify-between rounded-[1.25rem] border border-[#2C2C2C] bg-[#1E1E1E] px-[1rem] text-left"
               >
-                <div className="flex min-w-0 items-center gap-3.5">
-                  <div className="zen-icon-chip flex h-[2.3rem] w-[2.3rem] shrink-0 items-center justify-center rounded-[0.55rem] text-[#D4AF37]">
+                <div className="flex min-w-0 flex-1 items-center">
+                  <div className="zen-icon-chip flex h-[2.375rem] w-[2.375rem] shrink-0 items-center justify-center text-[#D4AF37]">
                     <Play className="h-[1rem] w-[1rem]" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="font-arabic truncate text-[0.82rem] font-semibold text-[#F4F1EA]">
+                  <div className="ml-[0.875rem] min-w-0 flex-1">
+                    <div className="font-arabic truncate text-[0.875rem] font-bold text-[#F4F1EA]">
                       {item.name}
                     </div>
-                    {item.year && <div className="text-[0.65rem] text-[#9E9B93]">{item.year}</div>}
+                    {item.year && <div className="text-[0.75rem] text-[#9E9B93]">{item.year}</div>}
                   </div>
                 </div>
-                <span className="shrink-0 text-[0.72rem] font-bold text-[#D4AF37]">Play</span>
+                <span className="ml-[0.75rem] shrink-0 text-[0.8125rem] font-bold text-[#D4AF37]">
+                  Play
+                </span>
               </button>
             )}
           />
         ) : (
           <VirtualGrid
             items={visibleItems}
-            rowHeightRem={16.5}
-            gapRem={0.95}
+            rowHeightRem={15.5}
+            gapRem={0.75}
             scrollContainerRef={scrollRef}
-            getColumns={(w) => (w >= 1120 ? 5 : w >= 840 ? 4 : w >= 580 ? 3 : 2)}
+            getColumns={(_px, dp) => ((dp ?? 738) >= 680 ? 4 : (dp ?? 738) >= 460 ? 3 : 2)}
             getItemKey={(item) => `${item.id}_${item.cmd}`}
             getFocusKey={(item) => `favcat-item:${item.id}:${item.seriesNumber || 0}`}
             initialFocusKey={recallFocus(scopeKey)}
@@ -518,16 +494,16 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
         )}
 
         {hasMore && !activeShow && (
-          <div className="mt-7 flex justify-center">
+          <div className="mt-[1.25rem] flex justify-center">
             <button
               type="button"
               data-focusable="true"
               data-focus-scale="subtle"
               disabled={loading}
               onClick={() => void loadList(page + 1, true)}
-              className="flex items-center gap-2 rounded-[0.75rem] border border-[#D4AF37] bg-[#262215] px-6 py-2.5 text-[0.78rem] font-bold text-[#D4AF37] disabled:opacity-50"
+              className="flex h-[2.75rem] items-center rounded-[0.625rem] border border-[#D4AF37] bg-[#262215] px-[1.5rem] text-[0.875rem] font-bold text-[#D4AF37] disabled:opacity-50"
             >
-              {loading && <Loader2 className="h-[0.95rem] w-[0.95rem] animate-spin" />}
+              {loading && <Loader2 className="mr-[0.5rem] h-[1rem] w-[1rem] animate-spin" />}
               Load More
             </button>
           </div>

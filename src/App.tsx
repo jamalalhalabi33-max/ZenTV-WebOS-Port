@@ -1,17 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  EyeOff,
-  Folder,
-  Heart,
-  Home,
-  ListVideo,
-  Plus,
-  Search,
-  Server,
-  Settings,
-  Star,
-  Trash2,
-} from 'lucide-react';
+import { EyeOff } from 'lucide-react';
 import type {
   AppSettings,
   FavoriteCategory,
@@ -69,6 +57,17 @@ import { PortalBrowserView } from './components/PortalBrowserView';
 import { SettingsView } from './components/SettingsView';
 import { SourceOptionsModal } from './components/SourceOptionsModal';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
+import {
+  ZenAddIcon,
+  ZenCloseIcon,
+  ZenFavoritesIcon,
+  ZenHomeIcon,
+  ZenPlaylistsPngIcon,
+  ZenSearchIcon,
+  ZenSettingsIcon,
+  ZenStalkerIcon,
+  ZenStarFilledIcon,
+} from './components/ZenIcons';
 
 type NavTab = 'home' | 'favorites' | 'matches' | 'settings';
 type PlaybackOrigin = 'favorites' | 'favorites-cat' | 'matches' | 'portal' | 'playlist';
@@ -76,17 +75,18 @@ type PlaybackOrigin = 'favorites' | 'favorites-cat' | 'matches' | 'portal' | 'pl
 const NAV_ITEMS: Array<{
   id: NavTab;
   label: string;
-  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+  icon: React.ComponentType<{ className?: string }>;
 }> = [
   // 1:1 original ZenTV sidebar order
-  { id: 'home', label: 'Home', icon: Home },
-  { id: 'favorites', label: 'Favorites', icon: Heart },
+  { id: 'home', label: 'Home', icon: ZenHomeIcon },
+  { id: 'favorites', label: 'Favorites', icon: ZenFavoritesIcon },
   { id: 'matches', label: 'Matches', icon: MatchesIcon },
-  { id: 'settings', label: 'Settings', icon: Settings },
+  { id: 'settings', label: 'Settings', icon: ZenSettingsIcon },
 ];
 
-const NAV_ITEM_HEIGHT_REM = 2.75;
-const NAV_ITEM_GAP_REM = 0.35;
+// 1:1 item_nav.xml: 48dp (3rem) height + 6dp (0.375rem) marginBottom
+const NAV_ITEM_HEIGHT_REM = 3;
+const NAV_ITEM_GAP_REM = 0.375;
 
 interface HomeSourceCardProps {
   id: string;
@@ -95,9 +95,9 @@ interface HomeSourceCardProps {
   isDefault: boolean;
   onOpen: () => void;
   onLongPress: () => void;
-  onDelete: () => void;
 }
 
+/** 1:1 item_stalker_portal_card.xml / item_playlist_card.xml */
 const HomeSourceCard: React.FC<HomeSourceCardProps> = React.memo(({
   id,
   name,
@@ -105,48 +105,36 @@ const HomeSourceCard: React.FC<HomeSourceCardProps> = React.memo(({
   isDefault,
   onOpen,
   onLongPress,
-  onDelete,
 }) => {
   const handlers = useLongPress(onOpen, onLongPress);
-  const Icon = kind === 'playlist' ? ListVideo : Server;
   const focusKey = kind === 'playlist' ? `playlist:${id}` : `portal:${id}`;
 
   return (
-    <div className="flex items-center gap-2">
-      <button
-        type="button"
-        data-focusable="true"
-        data-focus-key={focusKey}
-        data-focus-default={isDefault ? 'true' : undefined}
-        data-focus-scale="subtle"
-        {...handlers}
-        className="flex h-[4.4rem] flex-1 items-center gap-3 rounded-[0.95rem] border border-[#2C2C2C] bg-[#1E1E1E] px-3.5 py-2.5 text-left"
-      >
-        <div className="zen-icon-chip flex h-[2.6rem] w-[2.6rem] shrink-0 items-center justify-center text-[#D4AF37]">
-          <Icon className="h-[1.2rem] w-[1.2rem]" strokeWidth={1.8} />
+    <button
+      type="button"
+      data-focusable="true"
+      data-focus-key={focusKey}
+      data-focus-default={isDefault ? 'true' : undefined}
+      data-focus-scale="subtle"
+      {...handlers}
+      className="flex min-h-[4.75rem] w-full items-center rounded-[1.25rem] border border-[#2C2C2C] bg-[#1E1E1E] px-[1.125rem] py-[0.875rem] text-left"
+    >
+      <div className="zen-logo-vignette flex h-[2.875rem] w-[2.875rem] shrink-0 items-center justify-center p-[0.625rem] text-[#D4AF37]">
+        {kind === 'playlist' ? (
+          <ZenPlaylistsPngIcon className="h-[1.5rem] w-[1.5rem]" />
+        ) : (
+          <ZenStalkerIcon className="h-[1.5rem] w-[1.5rem]" />
+        )}
+      </div>
+      <div className="ml-[0.875rem] min-w-0 flex-1">
+        <div className="font-arabic line-clamp-2 text-[1rem] font-bold leading-snug text-[#F4F1EA]">
+          {name}
         </div>
-        <div className="min-w-0 flex-1">
-          <div className="font-arabic line-clamp-2 text-[0.82rem] font-bold leading-snug text-[#F4F1EA]">
-            {name}
-          </div>
-          {kind === 'playlist' && (
-            <div className="mt-0.5 text-[0.64rem] font-medium text-[#9E9B93]">M3U Playlist</div>
-          )}
-        </div>
-      </button>
-
-      <button
-        type="button"
-        data-focusable="true"
-        data-focus-scale="subtle"
-        data-card-variant="danger"
-        onClick={onDelete}
-        aria-label={`Remove ${name}`}
-        className="flex h-[4.4rem] w-[3rem] shrink-0 items-center justify-center rounded-[0.95rem] border border-[#4B2323] bg-[#241616] text-[#E05353] hover:border-[#E05353]"
-      >
-        <Trash2 className="h-[1rem] w-[1rem]" strokeWidth={2} />
-      </button>
-    </div>
+        {kind === 'playlist' && (
+          <div className="mt-[0.125rem] text-[0.75rem] font-medium text-[#9E9B93]">M3U Playlist</div>
+        )}
+      </div>
+    </button>
   );
 });
 
@@ -158,6 +146,7 @@ interface FavItemCardProps {
   onOptions: () => void;
 }
 
+/** 1:1 item_favorite_channel_card.xml */
 const FavItemCard: React.FC<FavItemCardProps> = React.memo(({ fav, imgUrl, isDefault, onOpen, onOptions }) => {
   const handlers = useLongPress(onOpen, onOptions);
   const displayName = fav.customName || fav.item.name;
@@ -170,26 +159,26 @@ const FavItemCard: React.FC<FavItemCardProps> = React.memo(({ fav, imgUrl, isDef
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant="gold"
       {...handlers}
-      className="relative flex flex-col rounded-[0.95rem] border border-[#5C4A21] bg-[#1E1E1E] p-3 text-left"
+      className="relative flex min-h-[10.75rem] w-full flex-col items-center justify-center rounded-[1.25rem] border border-[#5C4A21] bg-[#1E1E1E] p-[0.875rem] text-center"
     >
-      <div className="mb-2.5 flex h-[6rem] w-full items-center justify-center overflow-hidden rounded-[0.75rem] bg-[#141311] p-2">
+      <div className="flex h-[6.75rem] w-[6.75rem] items-center justify-center overflow-hidden rounded-[0.75rem] bg-[#141311] p-[0.5rem]">
         <MediaImage src={imgUrl} alt={displayName} mediaType={fav.mediaType} fit="contain" />
       </div>
-      <div className="font-arabic line-clamp-2 min-h-[2.2rem] text-center text-[0.78rem] font-bold leading-snug text-[#F4F1EA]">
+      <div className="font-arabic mt-[0.625rem] line-clamp-2 min-h-[2.4rem] text-center text-[0.875rem] font-bold leading-snug text-[#F4F1EA]">
         {displayName}
       </div>
-      <div className="mt-1 flex items-center justify-center gap-1.5 text-[0.62rem] text-[#9E9B93]">
-        <span className="truncate">{fav.portalName}</span>
-        <span aria-hidden="true">·</span>
+      <div className="mt-[0.1875rem] max-w-full truncate text-[0.72rem] text-[#9E9B93]">
+        <span>{fav.portalName}</span>
+        <span className="mx-[0.3rem]" aria-hidden="true">·</span>
         <span>
           {fav.mediaType === 'itv' ? 'Live' : fav.mediaType === 'vod' ? 'Movie' : 'Show'}
         </span>
       </div>
       <span
         aria-hidden="true"
-        className="absolute right-2.5 top-2.5 flex h-[1.45rem] w-[1.45rem] items-center justify-center rounded-full bg-[#121212]/85"
+        className="absolute right-[0.625rem] top-[0.625rem] flex h-[1.5rem] w-[1.5rem] items-center justify-center rounded-full bg-[#121212]/85"
       >
-        <Star className="h-[0.8rem] w-[0.8rem] fill-[#D4AF37] text-[#D4AF37]" />
+        <ZenStarFilledIcon className="h-[1.125rem] w-[1.125rem] text-[#D4AF37]" />
       </span>
     </button>
   );
@@ -202,6 +191,7 @@ interface FavCatCardProps {
   onOptions: () => void;
 }
 
+/** 1:1 item_favorite_category_card.xml */
 const FavCatCard: React.FC<FavCatCardProps> = React.memo(({ favCat, isDefault, onOpen, onOptions }) => {
   const handlers = useLongPress(onOpen, onOptions);
   const preset = resolveFavoriteColorPreset(favCat.colorKey);
@@ -225,51 +215,41 @@ const FavCatCard: React.FC<FavCatCardProps> = React.memo(({ favCat, isDefault, o
       data-card-variant={hasCustom ? 'custom' : 'gold'}
       style={customStyle}
       {...handlers}
-      className={`flex min-h-[4.3rem] w-full items-center gap-3 rounded-[0.95rem] border px-3.5 py-3 text-left ${
+      className={`relative flex min-h-[4.25rem] w-full items-center justify-center rounded-[1.25rem] border px-[2.75rem] py-[0.875rem] text-center ${
         hasCustom ? '' : 'border-[#5C4A21] bg-gradient-to-br from-[#241F14] to-[#1B1915]'
       }`}
     >
-      <div
-        className="flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center rounded-[0.55rem]"
-        style={{
-          backgroundColor: hasCustom ? preset.badgeBgColor : '#141311',
-          color: hasCustom ? preset.badgeTextColor : '#D4AF37',
-        }}
-      >
-        <Folder className="h-[1rem] w-[1rem]" strokeWidth={2} />
-      </div>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 max-w-full">
         <div
-          className="font-arabic truncate text-[0.8rem] font-bold"
+          className="font-arabic truncate text-[1.125rem] font-bold leading-snug"
           style={{ color: preset.titleTextColor }}
         >
           {favCat.title}
         </div>
         <div
-          className="mt-0.5 flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-[0.62rem]"
+          className="mt-[0.125rem] flex items-center justify-center overflow-hidden whitespace-nowrap text-[0.72rem]"
           style={{ color: hasCustom ? preset.titleTextColor : '#9E9B93', opacity: hasCustom ? 0.85 : 1 }}
         >
           <span className="truncate">{favCat.portalName}</span>
-          <span aria-hidden="true" className="shrink-0">·</span>
+          <span className="mx-[0.3rem] shrink-0" aria-hidden="true">·</span>
           <span className="shrink-0">
             {favCat.mediaType === 'itv' ? 'Live TV' : favCat.mediaType === 'vod' ? 'Movies' : 'Shows'}
           </span>
           {favCat.hide4k8k && (
-            <>
-              <span aria-hidden="true" className="shrink-0">·</span>
-              <span className="inline-flex shrink-0 items-center gap-1 font-semibold">
-                <EyeOff className="h-[0.75rem] w-[0.75rem] shrink-0" />
-                No 4K
-              </span>
-            </>
+            <span className="ml-[0.375rem] inline-flex shrink-0 items-center font-semibold">
+              <EyeOff className="mr-[0.2rem] h-[0.75rem] w-[0.75rem] shrink-0" />
+              No 4K
+            </span>
           )}
         </div>
       </div>
-      <Star
+      <span
         aria-hidden="true"
-        className="h-[1rem] w-[1rem] shrink-0"
-        style={{ fill: preset.iconTintColor, color: preset.iconTintColor }}
-      />
+        className="absolute right-[1rem] top-1/2 -translate-y-1/2"
+        style={{ color: preset.iconTintColor }}
+      >
+        <ZenStarFilledIcon className="h-[1.125rem] w-[1.125rem]" />
+      </span>
     </button>
   );
 });
@@ -832,21 +812,25 @@ export default function App() {
   });
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[#121212] text-[#F4F1EA]">
-      {/* Authentic 1:1 ZenTV Obsidian Gold Left Navigation Rail */}
-      <aside className="flex w-[12.25rem] shrink-0 flex-col border-r border-[#2B2823] bg-[#1C1A17] px-4 py-6">
-        <div className="mb-6 flex items-center px-1.5">
+    <div className="flex h-full w-full overflow-hidden bg-[#131210] text-[#F4F1EA]">
+      {/* Authentic 1:1 ZenTV Obsidian Gold Left Navigation Rail (222dp = 13.875rem) */}
+      <aside className="zen-nav-rail flex w-[13.875rem] shrink-0 flex-col px-[0.75rem] pb-[1rem]">
+        <div className="flex-1" />
+
+        <div className="flex items-center justify-center">
           <img
             src="./brand/zentv-logo.png"
             alt="ZenTV"
-            className="h-[2.3rem] w-auto select-none object-contain"
+            className="h-[5.625rem] w-[10rem] select-none object-contain"
             draggable={false}
           />
         </div>
 
-        {/* Search Rail Input (data-sidebar-search prevents accidental auto-focus; OK opens keyboard) */}
-        <div className="relative mb-5">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-[0.95rem] w-[0.95rem] -translate-y-1/2 text-[#D4AF37]" />
+        <div className="flex-1" />
+
+        {/* Search Rail Input (42dp = 2.625rem tall, 22dp = 1.375rem bottom margin) */}
+        <div className="relative mb-[1.375rem]">
+          <ZenSearchIcon className="pointer-events-none absolute left-[0.875rem] top-1/2 h-[1.25rem] w-[1.25rem] -translate-y-1/2 text-[#D4AF37]" />
           <input
             type="text"
             value={searchQuery}
@@ -854,12 +838,24 @@ export default function App() {
             placeholder="Search…"
             data-focusable="true"
             data-sidebar-search="true"
-            className="h-[2.5rem] w-full rounded-[0.7rem] border border-[#2B2823] bg-[#131210] pl-[2.25rem] pr-3 text-[0.74rem] text-[#F4F1EA] placeholder-[#7A7872]"
+            className="h-[2.625rem] w-full rounded-[0.625rem] border border-[#2C2C2C] bg-[#131210] pl-[2.625rem] pr-[2.25rem] text-[0.84375rem] font-medium text-[#F4F1EA] placeholder-[#7A7872]"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              data-focusable="true"
+              data-focus-scale="subtle"
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear search"
+              className="absolute right-[0.375rem] top-1/2 flex h-[1.875rem] w-[1.875rem] -translate-y-1/2 items-center justify-center rounded-[0.4375rem] text-[#9E9B93] hover:text-[#F4F1EA]"
+            >
+              <ZenCloseIcon className="h-[1rem] w-[1rem]" />
+            </button>
+          )}
         </div>
 
         {/* Gliding Gold Sliding Active Pill Navigation */}
-        <nav className="relative flex flex-1 flex-col">
+        <nav className="relative flex flex-col">
           <div
             aria-hidden="true"
             className={`zen-nav-pill pointer-events-none absolute left-0 right-0 top-0 ${
@@ -902,28 +898,27 @@ export default function App() {
                   height: `${NAV_ITEM_HEIGHT_REM}rem`,
                   marginTop: idx === 0 ? 0 : `${NAV_ITEM_GAP_REM}rem`,
                 }}
-                className={`relative z-10 flex w-full items-center gap-3 whitespace-nowrap rounded-[0.65rem] border border-transparent px-3.5 text-left text-[0.8rem] font-semibold ${
-                  active ? 'text-[#F4F1EA]' : 'text-[#9E9B93] hover:text-[#F4F1EA]'
-                }`}
+                className="relative z-10 flex w-full items-center whitespace-nowrap rounded-[0.6875rem] border border-transparent px-[0.875rem] text-left text-[0.84375rem] font-bold text-[#F4F1EA]"
               >
                 <span
                   key={active ? `nudge-${navNudgeKey}` : 'idle'}
                   className={active ? 'zen-nav-icon-nudge flex shrink-0' : 'flex shrink-0'}
                 >
                   <Icon
-                    className={`h-[1.05rem] w-[1.05rem] ${active ? 'text-[#D4AF37]' : 'text-[#9E9B93]'}`}
-                    strokeWidth={2}
+                    className={`h-[1.5625rem] w-[1.5625rem] ${active ? 'text-[#D4AF37]' : 'text-[#F4F1EA]'}`}
                   />
                 </span>
-                <span>{item.label}</span>
+                <span className="ml-[0.75rem]">{item.label}</span>
               </button>
             );
           })}
         </nav>
+
+        <div className="flex-[2]" />
       </aside>
 
-      {/* Main Content Canvas */}
-      <main className="zen-scroll relative h-full flex-1 overflow-x-hidden bg-[#121212]">
+      {/* Main Content Canvas (#131210) */}
+      <main className="zen-scroll relative h-full flex-1 overflow-x-hidden bg-[#131210]">
         {activePortal ? (
           <PortalBrowserView
             portal={activePortal}
@@ -1032,24 +1027,33 @@ export default function App() {
             }}
           />
         ) : activeTab === 'favorites' ? (
-          <div className="zen-fade-in px-8 py-6">
-            <div className="mb-6">
-              <h1 className="font-display text-[1.55rem] font-bold tracking-tight text-[#F4F1EA]">
+          <div className="zen-fade-in flex min-h-full flex-col px-[1.125rem] pb-[1.5rem] pt-[0.875rem]">
+            <div className="mb-[0.625rem] flex min-h-[2.875rem] items-center">
+              <h1 className="font-display text-[1.125rem] font-bold tracking-tight text-[#F4F1EA]">
                 Favorites
               </h1>
             </div>
 
             {filteredFavCats.length === 0 && filteredFavorites.length === 0 ? (
-              <div className="flex h-[15rem] flex-col items-center justify-center rounded-[1rem] border border-[#2B2823] bg-[#1C1A17] text-center">
-                <Heart className="mb-3 h-[2.2rem] w-[2.2rem] text-[#8C6D33]" />
-                <p className="text-[0.95rem] font-semibold text-[#F4F1EA]">No favorites</p>
+              <div className="flex flex-1 flex-col items-center justify-center px-[1.5rem] py-[2rem] text-center">
+                <div className="zen-icon-chip flex h-[4.5rem] w-[4.5rem] items-center justify-center rounded-[0.75rem] text-[#D4AF37]">
+                  <ZenFavoritesIcon className="h-[2.375rem] w-[2.375rem]" />
+                </div>
+                <p className="font-display mt-[1rem] text-[1rem] font-bold text-[#F4F1EA]">
+                  No favorites yet
+                </p>
+                <p className="mt-[0.375rem] text-[0.8125rem] text-[#9E9B93]">
+                  Hold any channel or category to save it here.
+                </p>
               </div>
             ) : (
-              <div className="space-y-7">
+              <div>
                 {filteredFavCats.length > 0 && (
-                  <section>
-                    <h2 className="mb-3 text-[0.76rem] font-semibold text-[#9E9B93]">Categories</h2>
-                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                  <section className="mb-[1.25rem]">
+                    <h2 className="px-[0.375rem] pb-[0.5rem] text-[0.8125rem] font-bold text-[#D4AF37]">
+                      Categories
+                    </h2>
+                    <div className="grid grid-cols-2 gap-[0.625rem]">
                       {filteredFavCats.map((favCat, idx) => (
                         <FavCatCard
                           key={favCat.id}
@@ -1073,10 +1077,10 @@ export default function App() {
 
                 {filteredFavorites.length > 0 && (
                   <section>
-                    <h2 className="mb-3 text-[0.76rem] font-semibold text-[#9E9B93]">
+                    <h2 className="px-[0.375rem] pb-[0.5rem] text-[0.8125rem] font-bold text-[#D4AF37]">
                       Channels, Movies &amp; Shows
                     </h2>
-                    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+                    <div className="grid grid-cols-3 gap-[0.75rem]">
                       {filteredFavorites.map((fav, idx) => {
                         const isM3u = fav.sourceKind === 'm3u' || fav.item.isDirectStream;
                         const portal = isM3u
@@ -1137,10 +1141,10 @@ export default function App() {
             )}
           </div>
         ) : (
-          /* 1:1 Home Screen: compact square '+' button + clean 2-column horizontal source cards */
-          <div className="zen-fade-in px-8 py-6">
-            <div className="mb-6 flex items-center justify-between gap-4">
-              <h1 className="font-display text-[1.55rem] font-bold tracking-tight text-[#F4F1EA]">
+          /* 1:1 Home Screen (fragment_home.xml): compact 46dp '+' square + 2-column source cards */
+          <div className="zen-fade-in flex min-h-full flex-col px-[1.125rem] pb-[1.5rem] pt-[0.875rem]">
+            <div className="mb-[0.625rem] flex min-h-[2.875rem] items-center justify-between">
+              <h1 className="font-display text-[1.125rem] font-bold tracking-tight text-[#F4F1EA]">
                 Home
               </h1>
               <button
@@ -1152,22 +1156,26 @@ export default function App() {
                 }
                 aria-label="Add source"
                 onClick={() => setSourceTypeModalOpen(true)}
-                className="flex h-[2.7rem] w-[2.7rem] shrink-0 items-center justify-center rounded-[0.75rem] border border-[#D4AF37]/35 bg-[#1F1C17] text-[#D4AF37] hover:border-[#D4AF37]"
+                className="zen-add-square flex h-[2.875rem] w-[2.875rem] shrink-0 items-center justify-center text-[#D4AF37]"
               >
-                <Plus className="h-[1.3rem] w-[1.3rem]" strokeWidth={2.5} />
+                <ZenAddIcon className="h-[1.5rem] w-[1.5rem]" />
               </button>
             </div>
 
             {filteredPortals.length === 0 && filteredPlaylists.length === 0 ? (
-              <div className="flex h-[15rem] flex-col items-center justify-center gap-3 rounded-[1rem] border border-[#2B2823] bg-[#1A1916] px-6 text-center">
-                <Server className="h-[2.2rem] w-[2.2rem] text-[#8C6D33]" strokeWidth={1.8} />
-                <p className="text-[0.95rem] font-semibold text-[#F4F1EA]">No sources yet</p>
-                <p className="text-[0.72rem] text-[#9E9B93]">
-                  Press the + button to add a Stalker Portal or M3U Playlist
+              <div className="flex flex-1 flex-col items-center justify-center px-[1.5rem] py-[2rem] text-center">
+                <div className="zen-icon-chip flex h-[4.5rem] w-[4.5rem] items-center justify-center rounded-[0.75rem] text-[#D4AF37]">
+                  <ZenStalkerIcon className="h-[2.375rem] w-[2.375rem]" />
+                </div>
+                <p className="font-display mt-[1rem] text-[1rem] font-bold text-[#F4F1EA]">
+                  No sources yet
+                </p>
+                <p className="mt-[0.375rem] text-[0.8125rem] text-[#9E9B93]">
+                  Select + to add a playlist or Stalker portal.
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <div className="grid grid-cols-2 gap-[0.625rem]">
                 {filteredPortals.map((portal, idx) => (
                   <HomeSourceCard
                     key={portal.id}
@@ -1183,7 +1191,6 @@ export default function App() {
                       setActiveSection(null);
                     }}
                     onLongPress={() => setSourceOptionsTarget({ kind: 'portal', portal })}
-                    onDelete={() => handleDeletePortal(portal.id)}
                   />
                 ))}
 
@@ -1201,7 +1208,6 @@ export default function App() {
                       setActivePlaylistId(pl.id);
                     }}
                     onLongPress={() => setSourceOptionsTarget({ kind: 'playlist', playlist: pl })}
-                    onDelete={() => handleDeletePlaylist(pl.id)}
                   />
                 ))}
               </div>
@@ -1214,7 +1220,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className="zen-fade-in pointer-events-none fixed bottom-8 left-1/2 z-40 -translate-x-1/2 rounded-[0.8rem] border border-[#D4AF37]/30 bg-[#141414]/95 px-5 py-2.5 text-[0.78rem] font-semibold text-[#F4F1EA] shadow-2xl"
+          className="zen-fade-in pointer-events-none fixed bottom-[2rem] left-1/2 z-40 -translate-x-1/2 rounded-[0.875rem] border border-[#D4AF37]/30 bg-[#141414]/95 px-[1.25rem] py-[0.625rem] text-[0.84375rem] font-semibold text-[#F4F1EA] shadow-2xl"
         >
           {toast}
         </div>
@@ -1277,6 +1283,7 @@ export default function App() {
         sourceTypeLabel={
           sourceOptionsTarget?.kind === 'playlist' ? 'M3U Playlist' : 'Stalker Portal'
         }
+        isPortal={sourceOptionsTarget?.kind === 'portal'}
         onRename={() => {
           setRenameSourceTarget(sourceOptionsTarget);
           setSourceOptionsTarget(null);

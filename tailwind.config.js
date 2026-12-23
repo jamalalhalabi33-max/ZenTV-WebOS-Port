@@ -10,8 +10,9 @@ export default {
         13: '3.25rem',
       },
       fontFamily: {
-        display: ['"Unbounded"', '"Plus Jakarta Sans"', 'sans-serif'],
-        arabic: ['"Cairo"', '"Plus Jakarta Sans"', 'sans-serif'],
+        sans: ['"Space Grotesk"', '"Plus Jakarta Sans"', '"Cairo"', 'sans-serif'],
+        display: ['"Unbounded"', '"Space Grotesk"', 'sans-serif'],
+        arabic: ['"Cairo"', '"Space Grotesk"', 'sans-serif'],
       },
     },
   },

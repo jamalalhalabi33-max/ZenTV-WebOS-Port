@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
-import { ListVideo, Server } from 'lucide-react';
 import { focusFirstInScope } from '../lib/dpad';
-import { ZenDialog, ZenDialogFooter } from './ZenDialog';
+import { ZenDialog } from './ZenDialog';
+import { ZenPlaylistsPngIcon, ZenStalkerIcon } from './ZenIcons';
 
 interface AddSourceTypeModalProps {
   open: boolean;
@@ -10,6 +10,12 @@ interface AddSourceTypeModalProps {
   onClose: () => void;
 }
 
+/**
+ * 1:1 dialog_add_source_type.xml:
+ * Title: "Add Source" (19sp Unbounded gold),
+ * Two horizontal cards side-by-side (56dp = 3.5rem tall, 11dp = 0.6875rem radius, 32dp = 2rem icon box),
+ * No bottom Cancel button — tap outside or press Back to dismiss.
+ */
 export const AddSourceTypeModal: React.FC<AddSourceTypeModalProps> = ({
   open,
   onChoosePortal,
@@ -23,43 +29,39 @@ export const AddSourceTypeModal: React.FC<AddSourceTypeModalProps> = ({
   }, [open]);
 
   return (
-    <ZenDialog open={open} title="Add Source" maxWidthClass="max-w-[29rem]" onClose={onClose}>
-      <div className="grid grid-cols-2 gap-3.5">
+    <ZenDialog open={open} title="Add Source" maxWidthClass="max-w-[31.25rem]" onClose={onClose}>
+      <div className="grid grid-cols-2 gap-[0.5rem]">
         <button
           type="button"
           data-focusable="true"
           data-modal-initial="true"
           data-focus-scale="subtle"
-          onClick={onChoosePortal}
-          className="flex min-h-[6.5rem] flex-col items-start justify-between rounded-[0.85rem] border border-[#3A352D] bg-[#201E1A] p-4 text-left hover:border-[#D4AF37]"
+          onClick={onChoosePlaylist}
+          className="zen-dialog-row flex h-[3.5rem] w-full items-center px-[0.75rem] text-left"
         >
-          <span className="zen-icon-chip flex h-[2.2rem] w-[2.2rem] items-center justify-center text-[#D4AF37]">
-            <Server className="h-[1.05rem] w-[1.05rem]" strokeWidth={2} />
+          <span className="zen-icon-chip flex h-[2rem] w-[2rem] shrink-0 items-center justify-center p-[0.4375rem] text-[#D4AF37]">
+            <ZenPlaylistsPngIcon className="h-full w-full" />
           </span>
-          <div className="mt-3">
-            <div className="text-[0.84rem] font-bold text-[#F4F1EA]">Stalker Portal</div>
-            <div className="mt-0.5 text-[0.65rem] text-[#9E9B93]">Portal URL &amp; MAC</div>
-          </div>
+          <span className="ml-[0.6875rem] min-w-0 flex-1 truncate text-[0.90625rem] font-bold text-[#F4F1EA]">
+            M3U Playlist
+          </span>
         </button>
 
         <button
           type="button"
           data-focusable="true"
           data-focus-scale="subtle"
-          onClick={onChoosePlaylist}
-          className="flex min-h-[6.5rem] flex-col items-start justify-between rounded-[0.85rem] border border-[#3A352D] bg-[#201E1A] p-4 text-left hover:border-[#D4AF37]"
+          onClick={onChoosePortal}
+          className="zen-dialog-row flex h-[3.5rem] w-full items-center px-[0.75rem] text-left"
         >
-          <span className="zen-icon-chip flex h-[2.2rem] w-[2.2rem] items-center justify-center text-[#D4AF37]">
-            <ListVideo className="h-[1.05rem] w-[1.05rem]" strokeWidth={2} />
+          <span className="zen-icon-chip flex h-[2rem] w-[2rem] shrink-0 items-center justify-center p-[0.4375rem] text-[#D4AF37]">
+            <ZenStalkerIcon className="h-full w-full" />
           </span>
-          <div className="mt-3">
-            <div className="text-[0.84rem] font-bold text-[#F4F1EA]">M3U Playlist</div>
-            <div className="mt-0.5 text-[0.65rem] text-[#9E9B93]">IPTV .m3u / .m3u8 URL</div>
-          </div>
+          <span className="ml-[0.6875rem] min-w-0 flex-1 truncate text-[0.90625rem] font-bold text-[#F4F1EA]">
+            Stalker Portal
+          </span>
         </button>
       </div>
-
-      <ZenDialogFooter onCancel={onClose} />
     </ZenDialog>
   );
 };

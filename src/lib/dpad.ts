@@ -515,6 +515,19 @@ export function moveSpatialFocus(direction: DpadDirection): boolean {
   }
 
   if (best) {
+    if (
+      direction === 'left' &&
+      !active.closest('aside') &&
+      best.closest('aside')
+    ) {
+      const activeNav = document.querySelector<HTMLElement>(
+        'aside [data-focusable="true"][data-nav-active="true"]'
+      );
+      if (activeNav) {
+        setSpatialFocus(activeNav);
+        return true;
+      }
+    }
     setSpatialFocus(best);
     return true;
   }

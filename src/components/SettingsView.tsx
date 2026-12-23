@@ -1,17 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import {
-  ChevronRight,
-  Cpu,
-  Globe,
-  LayoutTemplate,
-  Radio,
-  ShieldCheck,
-  Tv,
-} from 'lucide-react';
+import { Cpu, Globe } from 'lucide-react';
 import type { AppSettings, FavoriteCategory, StarterTab } from '../types';
 import { waitAndFocus } from '../lib/dpad';
 import { MatchesSourceModal } from './MatchesSourceModal';
 import { StarterTabModal } from './StarterTabModal';
+import {
+  ZenChevronRightIcon,
+  ZenHlsIcon,
+  ZenLanIcon,
+  ZenStalkerLiveIcon,
+  ZenTuneIcon,
+  ZenVideoCameraIcon,
+} from './ZenIcons';
 import { ZenSwitch } from './ZenSwitch';
 
 interface SettingsViewProps {
@@ -44,173 +44,162 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onChange({ ...settings, ...patch });
   };
 
-  const matchSourceLabel = settings.matchSourceMode === 'bein_ar' ? 'beIN SPORTS' : 'Default';
-  const matchSourceSub =
-    settings.matchSourceMode === 'bein_ar' && settings.beinFavoriteCategoryName
-      ? settings.beinFavoriteCategoryName
-      : 'Source used to play live matches';
+  const matchSourceLabel =
+    settings.matchSourceMode === 'bein_ar'
+      ? settings.beinFavoriteCategoryName || 'beIN SPORTS'
+      : 'Default';
 
   return (
-    <div className="zen-fade-in mx-auto w-full max-w-[46rem] px-8 py-6">
-      <div className="mb-5">
-        <h1 className="font-display text-[1.55rem] font-bold tracking-tight text-[#F4F1EA]">Settings</h1>
+    <div className="zen-fade-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]">
+      {/* 1:1 Android Top Bar (minHeight 44dp = 2.75rem, 18sp Unbounded title) */}
+      <div className="mb-[0.5rem] flex min-h-[2.75rem] shrink-0 items-center">
+        <h1 className="font-display text-[1.125rem] font-bold tracking-tight text-[#F4F1EA]">
+          Settings
+        </h1>
       </div>
 
-      {/* Section 1: General (1:1 ZenTV Screenshot_20261219_000835_ZenTV) */}
-      <div className="mb-5">
-        <h2 className="mb-2 px-1 text-[0.65rem] font-semibold uppercase tracking-wider text-[#9E9B93]">
-          General
-        </h2>
-        <div className="divide-y divide-[#2B2823] rounded-[0.95rem] border border-[#2B2823] bg-[#1A1916]">
-          {/* Start screen */}
-          <button
-            type="button"
-            data-focusable="true"
-            data-focus-key="settings:starter-tab"
-            data-focus-default="true"
-            data-focus-scale="subtle"
-            onClick={() => setStarterModalOpen(true)}
-            className="relative flex w-full items-center justify-between gap-4 rounded-t-[0.95rem] px-5 py-3.5 text-left transition-colors hover:bg-[#22201C]"
-          >
-            <div className="flex min-w-0 items-center gap-3.5">
-              <div className="zen-icon-chip flex h-[2.3rem] w-[2.3rem] shrink-0 items-center justify-center text-[#D4AF37]">
-                <LayoutTemplate className="h-[1.05rem] w-[1.05rem]" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[0.82rem] font-semibold text-[#F4F1EA]">Start screen</div>
-                <div className="truncate text-[0.65rem] text-[#9E9B93]">Tab shown when opening ZenTV</div>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5 text-[0.76rem] font-semibold text-[#D4AF37]">
-              <span>{starterTabLabel(settings.starterTab)}</span>
-              <ChevronRight className="h-[1rem] w-[1rem] text-[#9E9B93]" />
-            </div>
-          </button>
+      <div className="zen-scroll min-h-0 flex-1 pb-[0.75rem]">
+        <div className="mx-auto w-full max-w-[44rem]">
+          {/* Section 1: General (1:1 item_settings_header + bg_settings_group_*) */}
+          <h2 className="px-[1.125rem] pb-[0.375rem] pt-[0.25rem] text-[0.8125rem] font-bold tracking-[0.01em] text-[#D4AF37]">
+            General
+          </h2>
 
-          {/* Match source */}
-          <button
-            type="button"
-            data-focusable="true"
-            data-focus-key="settings:match-source"
-            data-focus-scale="subtle"
-            onClick={() => setSourceModalOpen(true)}
-            className="flex w-full items-center justify-between gap-4 px-5 py-3.5 text-left transition-colors hover:bg-[#22201C]"
-          >
-            <div className="flex min-w-0 items-center gap-3.5">
-              <div className="zen-icon-chip flex h-[2.3rem] w-[2.3rem] shrink-0 items-center justify-center text-[#D4AF37]">
-                <Tv className="h-[1.05rem] w-[1.05rem]" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[0.82rem] font-semibold text-[#F4F1EA]">Match source</div>
-                <div className="font-arabic truncate text-[0.65rem] text-[#9E9B93]">{matchSourceSub}</div>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5 text-[0.76rem] font-semibold text-[#D4AF37]">
-              <span>{matchSourceLabel}</span>
-              <ChevronRight className="h-[1rem] w-[1rem] text-[#9E9B93]" />
-            </div>
-          </button>
+          <div className="overflow-hidden rounded-[1rem] border border-[#2B2823] bg-[#1A1916]">
+            {/* Start screen */}
+            <button
+              type="button"
+              data-focusable="true"
+              data-settings-row="true"
+              data-focus-key="settings:starter-tab"
+              data-focus-default="true"
+              onClick={() => setStarterModalOpen(true)}
+              className="relative flex min-h-[3.25rem] w-full items-center border-b border-[#2B2823] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
+            >
+              <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
+                <ZenTuneIcon className="h-full w-full" />
+              </span>
+              <span className="ml-[0.875rem] mr-[0.75rem] flex-1 truncate text-[0.90625rem] font-bold text-[#F4F1EA]">
+                Start screen
+              </span>
+              <span className="flex shrink-0 items-center text-[0.8125rem] font-bold text-[#D4AF37]">
+                <span>{starterTabLabel(settings.starterTab)}</span>
+                <ZenChevronRightIcon className="ml-[0.375rem] h-[1.25rem] w-[1.25rem] text-[#9E9B93]" />
+              </span>
+            </button>
 
-          {/* HLS Mode */}
-          <button
-            type="button"
-            data-focusable="true"
-            data-focus-scale="subtle"
-            onClick={() => update({ hlsModeEnabled: !settings.hlsModeEnabled })}
-            className="flex w-full items-center justify-between gap-4 px-5 py-3.5 text-left transition-colors hover:bg-[#22201C]"
-          >
-            <div className="flex min-w-0 items-center gap-3.5">
-              <div className="zen-icon-chip flex h-[2.3rem] w-[2.3rem] shrink-0 items-center justify-center text-[#D4AF37]">
-                <Radio className="h-[1.05rem] w-[1.05rem]" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[0.82rem] font-semibold text-[#F4F1EA]">HLS mode</div>
-                <div className="truncate text-[0.65rem] text-[#9E9B93]">
-                  Convert live MPEG-TS streams to smoother HLS playlists
-                </div>
-              </div>
-            </div>
-            <ZenSwitch checked={settings.hlsModeEnabled} />
-          </button>
+            {/* Match source */}
+            <button
+              type="button"
+              data-focusable="true"
+              data-settings-row="true"
+              data-focus-key="settings:match-source"
+              onClick={() => setSourceModalOpen(true)}
+              className="relative flex min-h-[3.25rem] w-full items-center border-b border-[#2B2823] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
+            >
+              <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
+                <ZenStalkerLiveIcon className="h-full w-full" />
+              </span>
+              <span className="ml-[0.875rem] mr-[0.75rem] flex-1 truncate text-[0.90625rem] font-bold text-[#F4F1EA]">
+                Match source
+              </span>
+              <span className="flex shrink-0 items-center text-[0.8125rem] font-bold text-[#D4AF37]">
+                <span className="font-arabic max-w-[14rem] truncate">{matchSourceLabel}</span>
+                <ZenChevronRightIcon className="ml-[0.375rem] h-[1.25rem] w-[1.25rem] text-[#9E9B93]" />
+              </span>
+            </button>
 
-          {/* Stalkerhek */}
-          <button
-            type="button"
-            data-focusable="true"
-            data-focus-scale="subtle"
-            onClick={() => update({ stalkerhekEnabled: !settings.stalkerhekEnabled })}
-            className="relative flex w-full items-center justify-between gap-4 rounded-b-[0.95rem] px-5 py-3.5 text-left transition-colors hover:bg-[#22201C]"
-          >
-            <div className="flex min-w-0 items-center gap-3.5">
-              <div className="zen-icon-chip flex h-[2.3rem] w-[2.3rem] shrink-0 items-center justify-center text-[#D4AF37]">
-                <ShieldCheck className="h-[1.05rem] w-[1.05rem]" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[0.82rem] font-semibold text-[#F4F1EA]">Stalkerhek</div>
-                <div className="truncate text-[0.65rem] text-[#9E9B93]">
-                  Local header-signing proxy for strict Stalker portals
-                </div>
-              </div>
-            </div>
-            <ZenSwitch checked={settings.stalkerhekEnabled} />
-          </button>
-        </div>
-      </div>
+            {/* HLS mode */}
+            <button
+              type="button"
+              data-focusable="true"
+              data-settings-row="true"
+              onClick={() => update({ hlsModeEnabled: !settings.hlsModeEnabled })}
+              className="relative flex min-h-[3.25rem] w-full items-center border-b border-[#2B2823] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
+            >
+              <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
+                <ZenHlsIcon className="h-full w-full" />
+              </span>
+              <span className="ml-[0.875rem] mr-[0.75rem] flex-1 truncate text-[0.90625rem] font-bold text-[#F4F1EA]">
+                HLS mode
+              </span>
+              <ZenSwitch checked={settings.hlsModeEnabled} />
+            </button>
 
-      {/* Section 2: Playback (LG webOS Dual Player Engine) */}
-      <div>
-        <h2 className="mb-2 px-1 text-[0.65rem] font-semibold uppercase tracking-wider text-[#9E9B93]">
-          Playback
-        </h2>
-        <div className="rounded-[0.95rem] border border-[#2B2823] bg-[#1A1916] px-5 py-3.5">
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex min-w-0 flex-1 items-center gap-3.5">
-              <div className="zen-icon-chip flex h-[2.3rem] w-[2.3rem] shrink-0 items-center justify-center text-[#D4AF37]">
-                {settings.playerEngine === 'lg-hardware' ? (
-                  <Cpu className="h-[1.05rem] w-[1.05rem]" />
-                ) : (
-                  <Globe className="h-[1.05rem] w-[1.05rem]" />
-                )}
-              </div>
-              <div className="min-w-0">
-                <div className="text-[0.82rem] font-semibold text-[#F4F1EA]">Playback engine</div>
-                <div className="truncate text-[0.65rem] text-[#9E9B93]">
-                  Native LG TV decoder or HLS.js web player
-                </div>
-              </div>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-2 rounded-[0.75rem] border border-[#2C2C2C] bg-[#131210] p-1">
-              <button
-                type="button"
-                data-focusable="true"
-                data-focus-scale="subtle"
-                onClick={() => update({ playerEngine: 'web' })}
-                className={`flex items-center gap-2 whitespace-nowrap rounded-[0.55rem] px-3.5 py-2 text-[0.74rem] font-semibold ${
-                  settings.playerEngine === 'web'
-                    ? 'border border-[#D4AF37] bg-[#262215] text-[#D4AF37]'
-                    : 'border border-transparent text-[#9E9B93] hover:text-[#F4F1EA]'
-                }`}
-              >
-                <Globe className="h-[0.95rem] w-[0.95rem]" />
-                Web Player
-              </button>
-              <button
-                type="button"
-                data-focusable="true"
-                data-focus-scale="subtle"
-                onClick={() => update({ playerEngine: 'lg-hardware' })}
-                className={`flex items-center gap-2 whitespace-nowrap rounded-[0.55rem] px-3.5 py-2 text-[0.74rem] font-semibold ${
-                  settings.playerEngine === 'lg-hardware'
-                    ? 'border border-[#D4AF37] bg-[#262215] text-[#D4AF37]'
-                    : 'border border-transparent text-[#9E9B93] hover:text-[#F4F1EA]'
-                }`}
-              >
-                <Cpu className="h-[0.95rem] w-[0.95rem]" />
-                LG Hardware
-              </button>
-            </div>
+            {/* Stalkerhek */}
+            <button
+              type="button"
+              data-focusable="true"
+              data-settings-row="true"
+              onClick={() => update({ stalkerhekEnabled: !settings.stalkerhekEnabled })}
+              className="relative flex min-h-[3.25rem] w-full items-center px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
+            >
+              <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
+                <ZenLanIcon className="h-full w-full" />
+              </span>
+              <span className="ml-[0.875rem] mr-[0.75rem] flex-1 truncate text-[0.90625rem] font-bold text-[#F4F1EA]">
+                Stalkerhek
+              </span>
+              <ZenSwitch checked={settings.stalkerhekEnabled} />
+            </button>
           </div>
+
+          <p className="px-[1.125rem] pb-[0.375rem] pt-[0.375rem] text-[0.75rem] leading-[1.2] text-[#7A7872]">
+            Choose your start screen, match source, and stream options.
+          </p>
+
+          {/* Section 2: Player (1:1 settings_section_playback + Built-in Player / LG Hardware) */}
+          <h2 className="px-[1.125rem] pb-[0.375rem] pt-[0.625rem] text-[0.8125rem] font-bold tracking-[0.01em] text-[#D4AF37]">
+            Player
+          </h2>
+
+          <div className="overflow-hidden rounded-[1rem] border border-[#2B2823] bg-[#1A1916]">
+            {/* Built-in Player (Web / HLS.js) */}
+            <button
+              type="button"
+              data-focusable="true"
+              data-settings-row="true"
+              onClick={() => update({ playerEngine: 'web' })}
+              className="relative flex min-h-[3.25rem] w-full items-center border-b border-[#2B2823] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
+            >
+              <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
+                <Globe className="h-full w-full" />
+              </span>
+              <span className="ml-[0.875rem] mr-[0.75rem] flex-1 truncate text-[0.90625rem] font-bold text-[#F4F1EA]">
+                Built-in Player (Web)
+              </span>
+              {settings.playerEngine === 'web' && (
+                <span className="text-[0.8125rem] font-bold text-[#D4AF37]">Selected</span>
+              )}
+            </button>
+
+            {/* System Default (LG Hardware Decoder) */}
+            <button
+              type="button"
+              data-focusable="true"
+              data-settings-row="true"
+              onClick={() => update({ playerEngine: 'lg-hardware' })}
+              className="relative flex min-h-[3.25rem] w-full items-center px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
+            >
+              <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
+                {settings.playerEngine === 'lg-hardware' ? (
+                  <ZenVideoCameraIcon className="h-full w-full" />
+                ) : (
+                  <Cpu className="h-full w-full" />
+                )}
+              </span>
+              <span className="ml-[0.875rem] mr-[0.75rem] flex-1 truncate text-[0.90625rem] font-bold text-[#F4F1EA]">
+                System Default (LG Hardware)
+              </span>
+              {settings.playerEngine === 'lg-hardware' && (
+                <span className="text-[0.8125rem] font-bold text-[#D4AF37]">Selected</span>
+              )}
+            </button>
+          </div>
+
+          <p className="px-[1.125rem] pb-[0.375rem] pt-[0.375rem] text-[0.75rem] leading-[1.2] text-[#7A7872]">
+            Use the built-in player or open streams in another app.
+          </p>
         </div>
       </div>
 

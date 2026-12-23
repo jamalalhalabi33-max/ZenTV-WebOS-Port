@@ -15,7 +15,7 @@ export const ZenDialog: React.FC<ZenDialogProps> = ({
   open,
   title,
   subtitle,
-  maxWidthClass = 'max-w-[30rem]',
+  maxWidthClass = 'max-w-[29rem]',
   onClose,
   disableBackdropClose = false,
   children,
@@ -38,20 +38,22 @@ export const ZenDialog: React.FC<ZenDialogProps> = ({
   return (
     <div
       data-focus-scope="modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-[1.25rem]"
       onClick={(e) => {
         if (e.target === e.currentTarget && !disableBackdropClose) {
           onClose();
         }
       }}
     >
-      <div className={`zen-dialog-shell zen-scroll w-full ${maxWidthClass} max-h-[90vh] p-5`}>
-        <div className="mb-4">
-          <h2 className="font-display text-[1.05rem] font-bold tracking-tight text-[#D4AF37]">
+      <div className={`zen-dialog-shell zen-scroll w-full ${maxWidthClass} max-h-[90vh] p-[1.125rem]`}>
+        <div className="mb-[0.875rem]">
+          <h2 className="font-display text-[1.125rem] font-bold tracking-tight text-[#D4AF37]">
             {title}
           </h2>
           {subtitle && (
-            <p className="font-arabic mt-1 truncate text-[0.7rem] text-[#9E9B93]">{subtitle}</p>
+            <p className="font-arabic mt-[0.25rem] truncate text-[0.75rem] text-[#9E9B93]">
+              {subtitle}
+            </p>
           )}
         </div>
         {children}
@@ -90,18 +92,18 @@ export const ZenDialogMenuOption: React.FC<ZenDialogMenuOptionProps> = ({
       data-modal-initial={initialFocus ? 'true' : undefined}
       data-card-variant={danger ? 'danger' : active ? 'gold' : undefined}
       onClick={onClick}
-      className={`flex min-h-[2.75rem] items-center gap-3 rounded-[0.75rem] border px-3 py-2 text-left transition-colors ${
+      className={`flex min-h-[3.375rem] items-center rounded-[0.6875rem] border px-[0.75rem] py-[0.625rem] text-left transition-colors ${
         fullWidth ? 'col-span-2 w-full' : 'w-full'
       } ${
         danger
           ? 'border-[#572626] bg-[#241616] text-[#F4B4B4] hover:border-[#E05353]'
           : active
-            ? 'border-[#D4AF37] bg-[#262215] text-[#F4F1EA]'
-            : 'border-[#332E26] bg-[#201E1A] text-[#F4F1EA] hover:border-[#5C4A21]'
+            ? 'border-[#D4AF37] bg-[#2E291C] text-[#F4F1EA]'
+            : 'border-[#3A352C] bg-[#22201C] text-[#F4F1EA] hover:border-[#5C4A21]'
       }`}
     >
       <span
-        className={`flex h-[1.85rem] w-[1.85rem] shrink-0 items-center justify-center rounded-[0.5rem] border ${
+        className={`flex h-[2rem] w-[2rem] shrink-0 items-center justify-center rounded-[0.4375rem] border ${
           danger
             ? 'border-[#E05353]/35 bg-[#341A1A] text-[#E05353]'
             : 'border-[#D4AF37]/30 bg-[#2B261D] text-[#D4AF37]'
@@ -109,11 +111,13 @@ export const ZenDialogMenuOption: React.FC<ZenDialogMenuOptionProps> = ({
       >
         {icon}
       </span>
-      <span className="font-arabic min-w-0 flex-1 truncate text-[0.78rem] font-semibold">
+      <span className="font-arabic ml-[0.6875rem] min-w-0 flex-1 truncate text-[0.90625rem] font-bold">
         {label}
       </span>
       {rightText && (
-        <span className="shrink-0 text-[0.65rem] font-semibold text-[#D4AF37]">{rightText}</span>
+        <span className="ml-[0.5rem] shrink-0 text-[0.75rem] font-semibold text-[#D4AF37]">
+          {rightText}
+        </span>
       )}
     </button>
   );
@@ -141,13 +145,13 @@ export const ZenDialogFooter: React.FC<ZenDialogFooterProps> = ({
   onConfirm,
 }) => {
   return (
-    <div className="mt-4 flex items-center justify-end gap-2.5">
+    <div className="mt-[1rem] flex items-center justify-end">
       <button
         type="button"
         data-focusable="true"
         data-focus-scale="subtle"
         onClick={onCancel}
-        className="min-w-[6rem] rounded-[0.6rem] border border-[#3A352D] bg-[#25231F] px-5 py-2.5 text-[0.76rem] font-semibold text-[#F4F1EA] hover:border-[#5A5448]"
+        className="zen-btn-secondary h-[2.75rem] min-w-[6.25rem] px-[1.25rem] text-[0.875rem] font-bold"
       >
         {cancelLabel}
       </button>
@@ -158,10 +162,10 @@ export const ZenDialogFooter: React.FC<ZenDialogFooterProps> = ({
           data-focus-scale="subtle"
           disabled={confirmDisabled || confirmLoading}
           onClick={confirmType === 'button' ? onConfirm : undefined}
-          className={`flex min-w-[6.5rem] items-center justify-center gap-2 rounded-[0.6rem] border px-5 py-2.5 text-[0.76rem] font-bold disabled:opacity-55 ${
+          className={`ml-[0.625rem] flex h-[2.75rem] min-w-[6.5rem] items-center justify-center rounded-[0.625rem] px-[1.25rem] text-[0.875rem] font-bold disabled:opacity-55 ${
             confirmDanger
-              ? 'border-[#E05353] bg-[#E05353] text-white'
-              : 'border-[#D4AF37] bg-[#D4AF37] text-[#121212]'
+              ? 'border border-[#E05353] bg-[#E05353] text-white'
+              : 'zen-btn-primary'
           }`}
         >
           {confirmLabel}

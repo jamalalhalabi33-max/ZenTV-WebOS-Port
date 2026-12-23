@@ -1,15 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import {
-  Check,
-  Copy,
-  EyeOff,
-  FolderInput,
-  FolderMinus,
-  Image as ImageIcon,
-  Palette,
-  Pencil,
-  Trash2,
-} from 'lucide-react';
+import { Check, EyeOff } from 'lucide-react';
 import type { FavoriteCategory, StalkerFavorite } from '../types';
 import { focusFirstInScope } from '../lib/dpad';
 import {
@@ -20,8 +10,16 @@ import {
   resolveFavoriteColorPreset,
 } from '../lib/favoritePalette';
 import { ZenDialog, ZenDialogFooter, ZenDialogMenuOption } from './ZenDialog';
+import {
+  ZenCopyLinkPngIcon,
+  ZenDeleteIcon,
+  ZenImageEditPngIcon,
+  ZenMoveCategoryPngIcon,
+  ZenMoveOutPngIcon,
+  ZenPalettePngIcon,
+  ZenRenamePngIcon,
+} from './ZenIcons';
 
-// 1:1 Rename Modal (for sources, favorite categories, or favorite channels)
 interface RenameModalProps {
   open: boolean;
   title: string;
@@ -56,9 +54,9 @@ export const RenameModal: React.FC<RenameModalProps> = ({
   };
 
   return (
-    <ZenDialog open={open} title={title} maxWidthClass="max-w-[27rem]" onClose={onClose}>
+    <ZenDialog open={open} title={title} maxWidthClass="max-w-[28.75rem]" onClose={onClose}>
       <form onSubmit={handleSubmit}>
-        <label className="mb-1.5 block text-[0.68rem] font-semibold text-[#D5D1C8]">Name</label>
+        <label className="mb-[0.375rem] block text-[0.8125rem] font-bold text-[#9E9B93]">Name</label>
         <input
           type="text"
           value={value}
@@ -66,7 +64,7 @@ export const RenameModal: React.FC<RenameModalProps> = ({
           placeholder={placeholder}
           data-focusable="true"
           data-modal-initial="true"
-          className="h-[2.6rem] w-full rounded-[0.6rem] border border-[#3A352D] bg-[#131210] px-3.5 text-[0.78rem] text-[#F4F1EA] placeholder-[#68655E]"
+          className="h-[2.875rem] w-full rounded-[0.625rem] border border-[#3A352D] bg-[#131210] px-[0.875rem] text-[0.875rem] text-[#F4F1EA] placeholder-[#68655E]"
         />
         <ZenDialogFooter
           confirmLabel="Save"
@@ -79,7 +77,6 @@ export const RenameModal: React.FC<RenameModalProps> = ({
   );
 };
 
-// 1:1 Change Channel Image Modal
 interface ChangeImageModalProps {
   open: boolean;
   itemName: string;
@@ -121,28 +118,28 @@ export const ChangeImageModal: React.FC<ChangeImageModalProps> = ({
   return (
     <ZenDialog
       open={open}
-      title="Change channel image"
+      title="Change Channel Image"
       subtitle={itemName}
-      maxWidthClass="max-w-[29rem]"
+      maxWidthClass="max-w-[30rem]"
       onClose={onClose}
     >
-      <form onSubmit={handleSubmit} className="space-y-3">
+      <form onSubmit={handleSubmit} className="space-y-[0.75rem]">
         <div>
-          <label className="mb-1.5 block text-[0.68rem] font-semibold text-[#D5D1C8]">
-            Image URL (leave empty to reset)
+          <label className="mb-[0.375rem] block text-[0.8125rem] font-bold text-[#9E9B93]">
+            Image URL
           </label>
           <input
             type="text"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
-            placeholder="https://example.com/logo.png"
+            placeholder="Paste an image URL (PNG, SVG, WebP, JPG)…"
             data-focusable="true"
             data-modal-initial="true"
-            className="h-[2.6rem] w-full rounded-[0.6rem] border border-[#3A352D] bg-[#131210] px-3.5 text-[0.76rem] text-[#F4F1EA] placeholder-[#68655E]"
+            className="h-[2.875rem] w-full rounded-[0.625rem] border border-[#3A352D] bg-[#131210] px-[0.875rem] text-[0.875rem] text-[#F4F1EA] placeholder-[#68655E]"
           />
         </div>
 
-        <div className="flex h-[6.5rem] items-center justify-center rounded-[0.75rem] border border-[#2B2823] bg-[#131210] p-3">
+        <div className="flex h-[6.5rem] items-center justify-center rounded-[0.6875rem] border border-[#2B2823] bg-[#131210] p-[0.75rem]">
           {validPreview ? (
             <img
               src={trimmed}
@@ -151,9 +148,9 @@ export const ChangeImageModal: React.FC<ChangeImageModalProps> = ({
               className="max-h-full max-w-full object-contain"
             />
           ) : (
-            <span className="flex items-center gap-2 text-[0.72rem] text-[#7A7872]">
-              <ImageIcon className="h-[1rem] w-[1rem]" />
-              {trimmed && previewFailed ? 'Image could not be loaded' : 'Logo preview'}
+            <span className="flex items-center text-[0.8125rem] text-[#7A7872]">
+              <ZenImageEditPngIcon className="mr-[0.5rem] h-[1.125rem] w-[1.125rem] opacity-70" />
+              {trimmed && previewFailed ? "That doesn't look like a valid image link." : 'Logo preview'}
             </span>
           )}
         </div>
@@ -164,7 +161,6 @@ export const ChangeImageModal: React.FC<ChangeImageModalProps> = ({
   );
 };
 
-// 1:1 FavoriteCategoryPalette 16-color + Custom Hex Picker Modal
 interface CategoryColorModalProps {
   open: boolean;
   categoryTitle: string;
@@ -199,12 +195,12 @@ export const CategoryColorModal: React.FC<CategoryColorModalProps> = ({
   return (
     <ZenDialog
       open={open}
-      title="Change category color"
+      title="Choose Category Color"
       subtitle={categoryTitle}
       maxWidthClass="max-w-[33rem]"
       onClose={onClose}
     >
-      <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+      <div className="grid grid-cols-3 gap-[0.5rem]">
         {allPresets.map((preset, idx) => {
           const isSelected = (currentColorKey || null) === preset.key;
           return (
@@ -220,21 +216,21 @@ export const CategoryColorModal: React.FC<CategoryColorModalProps> = ({
                 borderColor: isSelected ? preset.cardFocusBorderColor : preset.cardStrokeColor,
                 color: preset.titleTextColor,
               }}
-              className="flex h-[2.75rem] items-center justify-between gap-2 rounded-[0.7rem] border px-3 text-left text-[0.72rem] font-bold"
+              className="flex h-[2.875rem] items-center justify-between rounded-[0.6875rem] border px-[0.75rem] text-left text-[0.8125rem] font-bold"
             >
               <span className="truncate">{preset.label}</span>
-              {isSelected && <Check className="h-[0.9rem] w-[0.9rem] shrink-0" />}
+              {isSelected && <Check className="ml-[0.375rem] h-[1rem] w-[1rem] shrink-0" />}
             </button>
           );
         })}
       </div>
 
-      <div className="mt-4 rounded-[0.75rem] border border-[#2B2823] bg-[#131210] p-3">
-        <div className="mb-2 text-[0.65rem] font-semibold text-[#9E9B93]">Custom hex color</div>
-        <div className="flex items-center gap-2.5">
+      <div className="mt-[1rem] rounded-[0.6875rem] border border-[#2B2823] bg-[#131210] p-[0.75rem]">
+        <div className="mb-[0.5rem] text-[0.75rem] font-bold text-[#9E9B93]">Custom Hex Color</div>
+        <div className="flex items-center">
           <span
             aria-hidden="true"
-            className="h-[2.4rem] w-[2.4rem] shrink-0 rounded-[0.55rem] border border-[#3A352D]"
+            className="h-[2.625rem] w-[2.625rem] shrink-0 rounded-[0.5rem] border border-[#3A352D]"
             style={{
               backgroundColor: normalizedCustom
                 ? resolveFavoriteColorPreset(`custom:${normalizedCustom}`).cardFillColor
@@ -245,10 +241,10 @@ export const CategoryColorModal: React.FC<CategoryColorModalProps> = ({
             type="text"
             value={customHex}
             onChange={(e) => setCustomHex(e.target.value)}
-            placeholder="#D4AF37"
+            placeholder="#E91E63"
             maxLength={7}
             data-focusable="true"
-            className="h-[2.4rem] flex-1 rounded-[0.55rem] border border-[#3A352D] bg-[#181715] px-3 font-mono text-[0.78rem] uppercase text-[#F4F1EA] placeholder-[#68655E]"
+            className="ml-[0.625rem] h-[2.625rem] flex-1 rounded-[0.625rem] border border-[#3A352D] bg-[#181715] px-[0.75rem] font-mono text-[0.875rem] uppercase text-[#F4F1EA] placeholder-[#68655E]"
           />
           <button
             type="button"
@@ -259,7 +255,7 @@ export const CategoryColorModal: React.FC<CategoryColorModalProps> = ({
               const key = makeCustomColorKey(customHex);
               if (key) onSelect(key);
             }}
-            className="h-[2.4rem] rounded-[0.55rem] border border-[#D4AF37] bg-[#D4AF37] px-4 text-[0.72rem] font-bold text-[#121212] disabled:opacity-45"
+            className="zen-btn-primary ml-[0.625rem] h-[2.625rem] px-[1rem] text-[0.8125rem] font-bold disabled:opacity-45"
           >
             Apply
           </button>
@@ -271,7 +267,6 @@ export const CategoryColorModal: React.FC<CategoryColorModalProps> = ({
   );
 };
 
-// 1:1 Favorite Category Options Dialog
 interface FavCategoryOptionsModalProps {
   open: boolean;
   category: FavoriteCategory | null;
@@ -306,35 +301,34 @@ export const FavCategoryOptionsModal: React.FC<FavCategoryOptionsModalProps> = (
       subtitle={`${category.portalName} · ${
         category.mediaType === 'itv' ? 'Live TV' : category.mediaType === 'vod' ? 'Movies' : 'Shows'
       }`}
-      maxWidthClass="max-w-[31rem]"
+      maxWidthClass="max-w-[30rem]"
       onClose={onClose}
     >
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="space-y-[0.5rem]">
         <ZenDialogMenuOption
           label="Rename category"
-          icon={<Pencil className="h-[0.95rem] w-[0.95rem]" />}
+          icon={<ZenRenamePngIcon className="h-[1.125rem] w-[1.125rem]" />}
           onClick={onRename}
           initialFocus
         />
         <ZenDialogMenuOption
           label="Change category color"
-          icon={<Palette className="h-[0.95rem] w-[0.95rem]" />}
+          icon={<ZenPalettePngIcon className="h-[1.125rem] w-[1.125rem]" />}
           onClick={onChangeColor}
         />
         {category.mediaType === 'itv' && !category.isCustomFolder ? (
           <ZenDialogMenuOption
             label={category.hide4k8k ? 'Show 4K & 8K channels' : 'Remove 4K & 8K channels'}
-            icon={<EyeOff className="h-[0.95rem] w-[0.95rem]" />}
+            icon={<EyeOff className="h-[1.125rem] w-[1.125rem]" />}
             active={Boolean(category.hide4k8k)}
             onClick={onToggleHide4k8k}
           />
         ) : null}
         <ZenDialogMenuOption
           label="Remove from favorites"
-          icon={<Trash2 className="h-[0.95rem] w-[0.95rem]" />}
+          icon={<ZenDeleteIcon className="h-[1.125rem] w-[1.125rem]" />}
           onClick={onRemove}
           danger
-          fullWidth={!(category.mediaType === 'itv' && !category.isCustomFolder)}
         />
       </div>
 
@@ -343,7 +337,6 @@ export const FavCategoryOptionsModal: React.FC<FavCategoryOptionsModalProps> = (
   );
 };
 
-// 1:1 Favorite Channel / Item Options Dialog
 interface FavItemOptionsModalProps {
   open: boolean;
   favorite: StalkerFavorite | null;
@@ -387,18 +380,18 @@ export const FavItemOptionsModal: React.FC<FavItemOptionsModalProps> = ({
       subtitle={`${favorite.portalName} · ${
         favorite.mediaType === 'itv' ? 'Live TV' : favorite.mediaType === 'vod' ? 'Movie' : 'Show'
       }`}
-      maxWidthClass="max-w-[31rem]"
+      maxWidthClass="max-w-[30rem]"
       onClose={onClose}
     >
       {moving ? (
-        <div className="space-y-2">
-          <div className="mb-2 text-[0.65rem] font-semibold uppercase tracking-wider text-[#9E9B93]">
-            Move to folder
+        <div className="space-y-[0.5rem]">
+          <div className="mb-[0.5rem] text-[0.8125rem] font-bold text-[#D4AF37]">
+            Move to Category
           </div>
           {favorite.folderId && (
             <ZenDialogMenuOption
               label="Move out to Favorites"
-              icon={<FolderMinus className="h-[0.95rem] w-[0.95rem]" />}
+              icon={<ZenMoveOutPngIcon className="h-[1.125rem] w-[1.125rem]" />}
               onClick={() => onMoveToFolder(null)}
               initialFocus
             />
@@ -407,55 +400,54 @@ export const FavItemOptionsModal: React.FC<FavItemOptionsModalProps> = ({
             <ZenDialogMenuOption
               key={folder.id}
               label={folder.title}
-              icon={<FolderInput className="h-[0.95rem] w-[0.95rem]" />}
+              icon={<ZenMoveCategoryPngIcon className="h-[1.125rem] w-[1.125rem]" />}
               active={favorite.folderId === folder.id}
               initialFocus={!favorite.folderId && idx === 0}
               onClick={() => onMoveToFolder(folder.id)}
             />
           ))}
           {customFolders.length === 0 && !favorite.folderId && (
-            <div className="rounded-[0.75rem] border border-[#2B2823] bg-[#131210] px-4 py-4 text-center text-[0.74rem] text-[#9E9B93]">
-              No custom folders yet
+            <div className="rounded-[0.6875rem] border border-[#2B2823] bg-[#131210] px-[1rem] py-[1rem] text-center text-[0.8125rem] text-[#9E9B93]">
+              Add another favorite category first
             </div>
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-2.5">
+        <div className="space-y-[0.5rem]">
           <ZenDialogMenuOption
             label="Change channel image"
-            icon={<ImageIcon className="h-[0.95rem] w-[0.95rem]" />}
+            icon={<ZenImageEditPngIcon className="h-[1.125rem] w-[1.125rem]" />}
             onClick={onChangeImage}
             initialFocus
           />
           <ZenDialogMenuOption
             label="Rename channel"
-            icon={<Pencil className="h-[0.95rem] w-[0.95rem]" />}
+            icon={<ZenRenamePngIcon className="h-[1.125rem] w-[1.125rem]" />}
             onClick={onRename}
           />
           <ZenDialogMenuOption
             label="Copy channel link"
-            icon={<Copy className="h-[0.95rem] w-[0.95rem]" />}
+            icon={<ZenCopyLinkPngIcon className="h-[1.125rem] w-[1.125rem]" />}
             onClick={onCopyLink}
           />
           {favorite.folderId ? (
             <ZenDialogMenuOption
               label="Move out to Favorites"
-              icon={<FolderMinus className="h-[0.95rem] w-[0.95rem]" />}
+              icon={<ZenMoveOutPngIcon className="h-[1.125rem] w-[1.125rem]" />}
               onClick={() => onMoveToFolder(null)}
             />
           ) : customFolders.length > 0 ? (
             <ZenDialogMenuOption
-              label="Move to folder"
-              icon={<FolderInput className="h-[0.95rem] w-[0.95rem]" />}
+              label="Move to another category"
+              icon={<ZenMoveCategoryPngIcon className="h-[1.125rem] w-[1.125rem]" />}
               onClick={() => setMoving(true)}
             />
           ) : null}
           <ZenDialogMenuOption
-            label="Remove from favorites"
-            icon={<Trash2 className="h-[0.95rem] w-[0.95rem]" />}
+            label="Remove channel from favorites"
+            icon={<ZenDeleteIcon className="h-[1.125rem] w-[1.125rem]" />}
             onClick={onRemove}
             danger
-            fullWidth
           />
         </div>
       )}

@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Folder, Globe, Tv } from 'lucide-react';
+import { Check, Globe } from 'lucide-react';
 import type { FavoriteCategory, MatchSourceMode } from '../types';
 import { waitAndFocus } from '../lib/dpad';
 import { ZenDialog, ZenDialogFooter } from './ZenDialog';
+import { ZenFolderIcon, ZenStalkerLiveIcon } from './ZenIcons';
 
 interface MatchesSourceModalProps {
   open: boolean;
@@ -41,8 +42,8 @@ export const MatchesSourceModal: React.FC<MatchesSourceModalProps> = ({
 
   return (
     <ZenDialog open={open} title="Match source" maxWidthClass="max-w-[31rem]" onClose={onClose}>
-      <div className="space-y-4">
-        <div className="grid grid-cols-2 gap-3">
+      <div className="space-y-[0.875rem]">
+        <div className="grid grid-cols-2 gap-[0.625rem]">
           <button
             type="button"
             data-focusable="true"
@@ -53,18 +54,18 @@ export const MatchesSourceModal: React.FC<MatchesSourceModalProps> = ({
               setSelectedMode('default');
               onSave('default', null);
             }}
-            className={`flex min-h-[6rem] flex-col items-start justify-between rounded-[0.85rem] border p-4 text-left transition-colors ${
+            className={`flex min-h-[6rem] flex-col items-start justify-between rounded-[0.6875rem] border p-[0.875rem] text-left transition-colors ${
               selectedMode === 'default'
-                ? 'border-[#D4AF37] bg-[#262215] text-[#D4AF37]'
-                : 'border-[#332E26] bg-[#201E1A] text-[#F4F1EA] hover:border-[#5C4A21]'
+                ? 'border-[#D4AF37] bg-[#2E291C] text-[#D4AF37]'
+                : 'border-[#3A352C] bg-[#22201C] text-[#F4F1EA] hover:border-[#5C4A21]'
             }`}
           >
-            <span className="zen-icon-chip flex h-[2.1rem] w-[2.1rem] items-center justify-center text-[#D4AF37]">
-              <Globe className="h-[1rem] w-[1rem]" />
+            <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] items-center justify-center text-[#D4AF37]">
+              <Globe className="h-[1.125rem] w-[1.125rem]" />
             </span>
-            <div className="mt-2.5">
-              <div className="text-[0.84rem] font-bold">Default</div>
-              <div className="mt-0.5 text-[0.65rem] text-[#9E9B93]">Built-in match streams</div>
+            <div className="mt-[0.625rem]">
+              <div className="text-[0.90625rem] font-bold">Default</div>
+              <div className="mt-[0.125rem] text-[0.75rem] text-[#9E9B93]">Standard match schedule</div>
             </div>
           </button>
 
@@ -75,33 +76,33 @@ export const MatchesSourceModal: React.FC<MatchesSourceModalProps> = ({
             data-source-opt="bein_ar"
             data-card-variant={selectedMode === 'bein_ar' ? 'gold' : undefined}
             onClick={() => setSelectedMode('bein_ar')}
-            className={`flex min-h-[6rem] flex-col items-start justify-between rounded-[0.85rem] border p-4 text-left transition-colors ${
+            className={`flex min-h-[6rem] flex-col items-start justify-between rounded-[0.6875rem] border p-[0.875rem] text-left transition-colors ${
               selectedMode === 'bein_ar'
-                ? 'border-[#D4AF37] bg-[#262215] text-[#D4AF37]'
-                : 'border-[#332E26] bg-[#201E1A] text-[#F4F1EA] hover:border-[#5C4A21]'
+                ? 'border-[#D4AF37] bg-[#2E291C] text-[#D4AF37]'
+                : 'border-[#3A352C] bg-[#22201C] text-[#F4F1EA] hover:border-[#5C4A21]'
             }`}
           >
-            <span className="zen-icon-chip flex h-[2.1rem] w-[2.1rem] items-center justify-center text-[#D4AF37]">
-              <Tv className="h-[1rem] w-[1rem]" />
+            <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] items-center justify-center text-[#D4AF37]">
+              <ZenStalkerLiveIcon className="h-[1.125rem] w-[1.125rem]" />
             </span>
-            <div className="mt-2.5">
-              <div className="text-[0.84rem] font-bold">beIN SPORTS</div>
-              <div className="mt-0.5 text-[0.65rem] text-[#9E9B93]">Play via Favorites category</div>
+            <div className="mt-[0.625rem]">
+              <div className="text-[0.90625rem] font-bold">beIN SPORTS</div>
+              <div className="mt-[0.125rem] text-[0.75rem] text-[#9E9B93]">beIN SPORTS 1–9 schedule</div>
             </div>
           </button>
         </div>
 
         {selectedMode === 'bein_ar' && (
-          <div className="space-y-2">
-            <div className="text-[0.65rem] font-semibold uppercase tracking-wider text-[#9E9B93]">
-              Favorites category (beIN 1–9)
+          <div className="space-y-[0.5rem]">
+            <div className="text-[0.8125rem] font-bold text-[#D4AF37]">
+              Pick the Favorites category with beIN 1–9
             </div>
             {liveFavCategories.length === 0 ? (
-              <div className="rounded-[0.75rem] border border-[#2B2823] bg-[#131210] px-4 py-5 text-center text-[0.74rem] font-medium text-[#9E9B93]">
-                Favorite a Live TV category first to match beIN 1–9 channels
+              <div className="rounded-[0.6875rem] border border-[#2B2823] bg-[#131210] px-[1rem] py-[1.25rem] text-center text-[0.8125rem] text-[#9E9B93]">
+                No favorite categories yet. Save your beIN category from Home first.
               </div>
             ) : (
-              <div className="zen-scroll max-h-[13rem] space-y-2 pr-1">
+              <div className="zen-scroll max-h-[13rem] space-y-[0.5rem] pr-[0.25rem]">
                 {liveFavCategories.map((cat) => {
                   const active = cat.id === currentCategoryId;
                   return (
@@ -111,26 +112,26 @@ export const MatchesSourceModal: React.FC<MatchesSourceModalProps> = ({
                       data-focusable="true"
                       data-focus-scale="subtle"
                       onClick={() => onSave('bein_ar', cat)}
-                      className={`flex w-full items-center gap-3 rounded-[0.75rem] border px-3.5 py-2.5 text-left transition-colors ${
+                      className={`flex w-full items-center rounded-[0.6875rem] border px-[0.875rem] py-[0.625rem] text-left transition-colors ${
                         active
-                          ? 'border-[#D4AF37] bg-[#262215]'
-                          : 'border-[#332E26] bg-[#201E1A] hover:border-[#5C4A21]'
+                          ? 'border-[#D4AF37] bg-[#2E291C]'
+                          : 'border-[#3A352C] bg-[#22201C] hover:border-[#5C4A21]'
                       }`}
                     >
-                      <span className="zen-icon-chip flex h-[1.85rem] w-[1.85rem] shrink-0 items-center justify-center text-[#D4AF37]">
-                        <Folder className="h-[0.9rem] w-[0.9rem]" />
+                      <span className="zen-icon-chip flex h-[2rem] w-[2rem] shrink-0 items-center justify-center text-[#D4AF37]">
+                        <ZenFolderIcon className="h-[1rem] w-[1rem]" />
                       </span>
-                      <div className="min-w-0 flex-1">
+                      <div className="ml-[0.75rem] min-w-0 flex-1">
                         <div
-                          className={`font-arabic truncate text-[0.78rem] font-bold ${
+                          className={`font-arabic truncate text-[0.875rem] font-bold ${
                             active ? 'text-[#D4AF37]' : 'text-[#F4F1EA]'
                           }`}
                         >
                           {cat.title}
                         </div>
-                        <div className="truncate text-[0.65rem] text-[#9E9B93]">{cat.portalName}</div>
+                        <div className="truncate text-[0.75rem] text-[#9E9B93]">{cat.portalName}</div>
                       </div>
-                      {active && <Check className="h-[1rem] w-[1rem] shrink-0 text-[#D4AF37]" />}
+                      {active && <Check className="ml-[0.5rem] h-[1.125rem] w-[1.125rem] shrink-0 text-[#D4AF37]" />}
                     </button>
                   );
                 })}

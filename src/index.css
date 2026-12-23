@@ -3,6 +3,13 @@
 @tailwind utilities;
 
 @font-face {
+  font-family: "Space Grotesk";
+  src: url("/fonts/space_grotesk.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
   font-family: "Plus Jakarta Sans";
   src: url("/fonts/plus_jakarta_sans.ttf") format("truetype");
   font-weight: 400 700;
@@ -38,10 +45,10 @@
 }
 
 :root {
-  --zen-bg: #121212;
+  --zen-bg: #131210;
   --zen-bg-rail: #1C1A17;
   --zen-bg-card: #1E1E1E;
-  --zen-bg-card-focused: #2A2A2A;
+  --zen-bg-card-focused: #282520;
   --zen-bg-card-active: #333333;
   --zen-bg-dialog: #181715;
   --zen-border: #2C2C2C;
@@ -60,7 +67,30 @@
   --zen-danger: #E05353;
   --zen-danger-surface: #2D1818;
   --zen-input-bg: #131210;
-  --zen-input-bg-focused: #24211D;
+  --zen-input-bg-focused: #2E291A;
+}
+
+/* Pure CSS fallbacks matching 960dp x 540dp Android TV geometry (Chromium 68 safe: media queries only) */
+html {
+  font-size: 21.33px;
+}
+
+@media (min-width: 1600px) {
+  html {
+    font-size: 32px;
+  }
+}
+
+@media (min-width: 2400px) {
+  html {
+    font-size: 42.67px;
+  }
+}
+
+@media (min-width: 3200px) {
+  html {
+    font-size: 64px;
+  }
 }
 
 html,
@@ -72,55 +102,59 @@ body,
   padding: 0;
   background-color: var(--zen-bg);
   color: var(--zen-text-primary);
-  font-family: "Plus Jakarta Sans", "Cairo", system-ui, -apple-system, sans-serif;
+  font-family: "Space Grotesk", "Plus Jakarta Sans", "Cairo", system-ui, -apple-system, sans-serif;
   overflow: hidden;
   user-select: none;
   -webkit-font-smoothing: antialiased;
 }
 
-/* True 10-foot Smart TV UI scale matching native Android TV (~960x540dp on 1920x1080) */
-html.zen-tv-scale {
-  font-size: 28px;
-}
-
-@media (max-width: 1599px) {
-  html.zen-tv-scale {
-    font-size: 19px;
-  }
-}
-
-@media (min-width: 1600px) {
-  html {
-    font-size: 28px;
-  }
-}
-
 .font-display {
-  font-family: "Unbounded", "Plus Jakarta Sans", sans-serif;
+  font-family: "Unbounded", "Space Grotesk", sans-serif;
 }
 
 .font-arabic {
-  font-family: "Cairo", "Plus Jakarta Sans", sans-serif;
+  font-family: "Cairo", "Space Grotesk", sans-serif;
+}
+
+/* 1:1 Android bg_nav_rail.xml */
+.zen-nav-rail {
+  background-color: #1C1A17;
+  border-right: 1px solid #2B2823;
+}
+
+/* 1:1 Android bg_home_add_square.xml (12dp = 0.75rem radius) */
+.zen-add-square {
+  background-color: #1F1C17;
+  border: 1px solid rgba(212, 175, 55, 0.27);
+  border-radius: 0.75rem;
+}
+.zen-add-square[data-focused="true"] {
+  background-color: #2E281C !important;
+  border-color: #D4AF37 !important;
+  box-shadow: 0 0 0 2px #D4AF37, 0 8px 20px rgba(0, 0, 0, 0.5) !important;
+  transform: scale(1.03);
 }
 
 /* Smooth LG webOS D-pad Focus System (Chromium 68 VRAM-safe: NO per-card will-change layers) */
 [data-focusable="true"] {
   outline: none;
-  transition: transform 110ms ease-out;
+  transition: transform 110ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 [data-focusable="true"][data-focused="true"] {
   border-color: #ECC856 !important;
+  background-color: #282520;
   box-shadow: 0 0 0 2px #ECC856, 0 8px 20px rgba(0, 0, 0, 0.52);
   transform: scale(1.022);
   z-index: 20;
 }
 
-/* Distinct unfocused-pill sidebar focus ring (1:1 bg_nav_item_focus_only.xml) */
+/* Distinct unfocused-pill sidebar focus ring (1:1 bg_nav_item_focus_only.xml, 11dp = 0.6875rem) */
 [data-focusable="true"][data-nav-item="true"][data-focused="true"] {
   transform: none;
-  box-shadow: 0 0 0 1.5px rgba(244, 241, 234, 0.38);
-  border-color: rgba(244, 241, 234, 0.38) !important;
+  border-radius: 0.6875rem;
+  box-shadow: 0 0 0 1.5px rgba(244, 241, 234, 0.35);
+  border-color: rgba(244, 241, 234, 0.35) !important;
   background-color: rgba(255, 255, 255, 0.04);
 }
 
@@ -135,20 +169,31 @@ html.zen-tv-scale {
   box-shadow: 0 0 0 2.5px var(--fav-focus-border, #FFE88A), 0 12px 28px rgba(0, 0, 0, 0.62);
   border-color: var(--fav-focus-border, #FFE88A) !important;
   background-color: var(--fav-focus-bg, #2A251B) !important;
-  transform: scale(1.025);
+  transform: scale(1.022);
 }
 
+/* 1:1 bg_card_channel_fav.xml */
 [data-focusable="true"][data-card-variant="gold"][data-focused="true"] {
   border-color: #FFE074 !important;
-  box-shadow: 0 0 0 2.5px #FFE074, 0 12px 30px rgba(0, 0, 0, 0.6), 0 0 24px rgba(255, 224, 116, 0.25);
+  background-color: #38311A !important;
+  box-shadow: 0 0 0 2.5px #FFE074, 0 12px 30px rgba(0, 0, 0, 0.6);
 }
 
+/* 1:1 bg_match_card_live.xml */
 [data-focusable="true"][data-card-variant="live"][data-focused="true"] {
   border-color: #FF6675 !important;
   background-color: #661E2B !important;
-  box-shadow: 0 0 0 2.5px #FF6675, 0 12px 30px rgba(0, 0, 0, 0.6), 0 0 22px rgba(229, 72, 86, 0.32);
+  box-shadow: 0 0 0 2.5px #FF6675, 0 12px 30px rgba(0, 0, 0, 0.6);
 }
 
+/* 1:1 bg_match_card_upcoming.xml */
+[data-focusable="true"][data-card-variant="upcoming"][data-focused="true"] {
+  border-color: rgba(212, 175, 55, 0.72) !important;
+  background-color: #4D3E17 !important;
+  box-shadow: 0 0 0 2px #ECC856, 0 12px 28px rgba(0, 0, 0, 0.56);
+}
+
+/* 1:1 bg_match_card_ended.xml */
 [data-focusable="true"][data-card-variant="ended"][data-focused="true"] {
   border-color: #4A4A52 !important;
   background-color: #212126 !important;
@@ -161,6 +206,52 @@ html.zen-tv-scale {
   box-shadow: 0 0 0 2px #E05353, 0 8px 22px rgba(0, 0, 0, 0.55);
 }
 
+/* 1:1 bg_settings_group_*.xml focus highlight */
+[data-focusable="true"][data-settings-row="true"][data-focused="true"] {
+  transform: none;
+  background-color: #26231D !important;
+  border-color: #D4AF37 !important;
+  box-shadow: inset 0 0 0 1.5px #D4AF37, 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+/* 1:1 bg_settings_row.xml (11dp = 0.6875rem dialog menu row) */
+.zen-dialog-row {
+  background-color: #22201C;
+  border: 1px solid #3A352C;
+  border-radius: 0.6875rem;
+}
+.zen-dialog-row[data-focused="true"] {
+  background-color: #2E291C !important;
+  border-color: #FFE074 !important;
+  box-shadow: 0 0 0 2px #FFE074, 0 8px 20px rgba(0, 0, 0, 0.5) !important;
+  transform: scale(1.012);
+}
+
+/* 1:1 bg_button.xml & bg_button_secondary.xml (10dp = 0.625rem radius) */
+.zen-btn-primary {
+  background-color: #D4AF37;
+  border: 1px solid #D4AF37;
+  border-radius: 0.625rem;
+  color: #121212;
+}
+.zen-btn-primary[data-focused="true"] {
+  background-color: #F0CA4D !important;
+  border-color: #FFFFFF !important;
+  box-shadow: 0 0 0 2px #FFFFFF, 0 8px 20px rgba(0, 0, 0, 0.5) !important;
+}
+
+.zen-btn-secondary {
+  background-color: #2A2722;
+  border: 1px solid #4A4338;
+  border-radius: 0.625rem;
+  color: #F4F1EA;
+}
+.zen-btn-secondary[data-focused="true"] {
+  background-color: #322C1E !important;
+  border-color: #FFE074 !important;
+  box-shadow: 0 0 0 2px #FFE074, 0 8px 20px rgba(0, 0, 0, 0.5) !important;
+}
+
 [data-focusable="true"][data-focused="true"][data-focus-scale="subtle"] {
   transform: scale(1.012);
   box-shadow: 0 0 0 2px #ECC856, 0 8px 20px rgba(0, 0, 0, 0.45);
@@ -168,7 +259,7 @@ html.zen-tv-scale {
 
 [data-focusable="true"][data-focused="true"][data-focus-scale="none"] {
   transform: none;
-  box-shadow: 0 0 0 1.5px #ECC856, 0 0 14px var(--zen-gold-glow);
+  box-shadow: 0 0 0 2px #FFE074;
 }
 
 input[data-focusable="true"][data-focused="true"],
@@ -176,8 +267,8 @@ input[data-focusable="true"]:focus,
 textarea[data-focusable="true"][data-focused="true"],
 textarea[data-focusable="true"]:focus {
   background-color: var(--zen-input-bg-focused);
-  border-color: var(--zen-gold) !important;
-  box-shadow: 0 0 0 1.5px var(--zen-gold), 0 0 12px var(--zen-gold-glow);
+  border-color: #FFE074 !important;
+  box-shadow: 0 0 0 2px #FFE074, 0 0 12px var(--zen-gold-glow);
   transform: none;
 }
 
@@ -192,12 +283,12 @@ textarea[data-focusable="true"]:focus {
   box-shadow: 0 0 0 2.5px #FFE88A, 0 12px 30px rgba(0, 0, 0, 0.58);
 }
 
-/* Sliding gold active sidebar pill (1:1 bg_nav_sliding_pill.xml) */
+/* Sliding gold active sidebar pill (1:1 bg_nav_sliding_pill.xml, 11dp = 0.6875rem) */
 .zen-nav-pill {
   background-color: rgba(212, 175, 55, 0.11);
   border: 1.5px solid #D4AF37;
-  border-radius: 0.65rem;
-  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+  border-radius: 0.6875rem;
+  transition: transform 240ms cubic-bezier(0.2, 0, 0, 1), opacity 180ms ease;
   will-change: transform;
 }
 
@@ -206,19 +297,39 @@ textarea[data-focusable="true"]:focus {
   border-color: #FFE074;
 }
 
-/* Original ZenTV Obsidian Gold dialog shell & icon chip */
+/* 1:1 bg_dialog.xml (18dp = 1.125rem radius) */
 .zen-dialog-shell {
   background-color: #181715;
   border: 1px solid #3A352D;
-  border-radius: 1.05rem;
+  border-radius: 1.125rem;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
-  animation: zenDialogIn 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: zenDialogIn 210ms cubic-bezier(0.2, 0, 0, 1);
 }
 
+/* 1:1 bg_settings_icon_box.xml (7dp = 0.4375rem radius) */
 .zen-icon-chip {
   background-color: #2B261D;
   border: 1px solid rgba(212, 175, 55, 0.29);
-  border-radius: 0.55rem;
+  border-radius: 0.4375rem;
+}
+
+/* 1:1 bg_channel_logo_vignette.xml (8dp = 0.5rem radius) */
+.zen-logo-vignette {
+  background-color: #262420;
+  border: 1px solid #36332D;
+  border-radius: 0.5rem;
+}
+
+/* 1:1 bg_vod_pill.xml (20dp = 1.25rem radius) */
+.zen-vod-pill {
+  background-color: rgba(24, 24, 24, 0.84);
+  border: 1px solid rgba(244, 241, 234, 0.25);
+  border-radius: 1.25rem;
+}
+.zen-vod-pill[data-focused="true"] {
+  background-color: rgba(42, 34, 16, 0.92) !important;
+  border-color: #FFE27A !important;
+  box-shadow: 0 0 0 2px #FFE27A !important;
 }
 
 /* Custom TV scrollbar (subtle Obsidian Gold) */
@@ -242,18 +353,11 @@ textarea[data-focusable="true"]:focus {
   background-color: var(--zen-bronze);
 }
 
-.zen-no-scrollbar {
-  scrollbar-width: none;
-}
-.zen-no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-
-/* ZenMotion compositor-only animations (Chromium 68 friendly, never starts invisible at opacity:0) */
+/* ZenMotion compositor-only animations (Chromium 68 friendly) */
 @keyframes zenFadeIn {
   from {
     opacity: 1;
-    transform: translateY(0.3rem);
+    transform: translateY(0.25rem);
   }
   to {
     opacity: 1;
@@ -264,7 +368,7 @@ textarea[data-focusable="true"]:focus {
 @keyframes zenDialogIn {
   from {
     opacity: 0;
-    transform: scale(0.95) translateY(0.4rem);
+    transform: scale(0.95) translateY(0.35rem);
   }
   to {
     opacity: 1;
@@ -285,11 +389,11 @@ textarea[data-focusable="true"]:focus {
 }
 
 .zen-fade-in {
-  animation: zenFadeIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: zenFadeIn 220ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .zen-nav-icon-nudge {
-  animation: zenNavNudge 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: zenNavNudge 260ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 /* Line-clamp fallback with -webkit- prefix for Chromium 68 */

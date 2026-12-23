@@ -1,15 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowLeft,
-  Clapperboard,
-  Film,
-  Folder,
-  Loader2,
-  Play,
-  RefreshCw,
-  Star,
-  Tv,
-} from 'lucide-react';
+import { Loader2, Play } from 'lucide-react';
 import type {
   FavoriteCategory,
   StalkerCategory,
@@ -24,6 +14,15 @@ import { filterAndRank } from '../lib/searchMatcher';
 import { useLongPress } from '../hooks/useLongPress';
 import { MediaImage } from './MediaImage';
 import { VirtualGrid } from './VirtualGrid';
+import {
+  ZenBackIcon,
+  ZenPlaylistsPngIcon,
+  ZenRefreshIcon,
+  ZenStalkerLiveIcon,
+  ZenStalkerMoviesIcon,
+  ZenStalkerShowsIcon,
+  ZenStarFilledIcon,
+} from './ZenIcons';
 
 interface PortalBrowserViewProps {
   portal: StalkerPortal;
@@ -45,14 +44,14 @@ interface PortalBrowserViewProps {
 const SECTION_CARDS: Array<{
   type: StalkerMediaType;
   title: string;
-  icon: typeof Tv;
+  sub: string;
+  icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { type: 'itv', title: 'Live TV', icon: Tv },
-  { type: 'vod', title: 'Movies', icon: Film },
-  { type: 'series', title: 'Shows', icon: Clapperboard },
+  { type: 'itv', title: 'Live TV', sub: 'TV Channels', icon: ZenStalkerLiveIcon },
+  { type: 'vod', title: 'Movies', sub: 'VOD Library', icon: ZenStalkerMoviesIcon },
+  { type: 'series', title: 'Shows', sub: 'TV Series', icon: ZenStalkerShowsIcon },
 ];
 
-// Session cache for instant zero-flicker Back navigation
 const categoryCache = new Map<string, StalkerCategory[]>();
 const listCache = new Map<
   string,
@@ -69,6 +68,7 @@ interface CategoryCardProps {
   onLongPress: () => void;
 }
 
+/** 1:1 Android item_category_card.xml: 60dp (3.75rem) minHeight, 20dp (1.25rem) radius, 14sp (0.875rem) bold */
 const CategoryCard: React.FC<CategoryCardProps> = React.memo(({
   category,
   isFav,
@@ -89,7 +89,15 @@ const CategoryCard: React.FC<CategoryCardProps> = React.memo(({
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={goldVariant ? 'gold' : undefined}
       {...handlers}
-      className={`flex h-[4.35rem] w-full items-center gap-3 rounded-[0.9rem] border px-3.5 py-3 text-left ${
+      onContextMenu={
+        isAll
+          ? undefined
+          : (e) => {
+              e.preventDefault();
+              onLongPress();
+            }
+      }
+      className={`flex h-[3.75rem] w-full items-center rounded-[1.25rem] border px-[0.875rem] py-[0.75rem] text-left ${
         isAll
           ? 'zen-cat-all'
           : isFav
@@ -97,23 +105,10 @@ const CategoryCard: React.FC<CategoryCardProps> = React.memo(({
             : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
-      <div
-        className={`flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center rounded-[0.55rem] ${
-          isAll ? 'bg-[#141311]/55' : 'bg-[#141311]'
-        }`}
-      >
-        {isAll ? (
-          <Tv className="h-[1rem] w-[1rem] text-[#FFE88A]" strokeWidth={2} />
-        ) : (
-          <Folder
-            className={`h-[1rem] w-[1rem] ${isFav ? 'text-[#D4AF37]' : 'text-[#9E9B93]'}`}
-            strokeWidth={1.8}
-          />
-        )}
-      </div>
-      <div className="min-w-0 flex-1">
+      <ZenPlaylistsPngIcon className="h-[1.375rem] w-[1.375rem] shrink-0" />
+      <div className="ml-[0.75rem] mr-[0.5rem] min-w-0 flex-1">
         <div
-          className={`font-arabic line-clamp-2 text-[0.78rem] font-bold leading-snug ${
+          className={`font-arabic line-clamp-2 text-[0.875rem] font-bold leading-[1.05] ${
             isAll ? 'text-[#FFF7DE]' : 'text-[#F4F1EA]'
           }`}
         >
@@ -121,18 +116,14 @@ const CategoryCard: React.FC<CategoryCardProps> = React.memo(({
         </div>
       </div>
       {isFav && (
-        <Star
-          aria-hidden="true"
-          className="h-[0.95rem] w-[0.95rem] shrink-0 fill-[#D4AF37] text-[#D4AF37]"
-        />
+        <ZenStarFilledIcon className="h-[1.125rem] w-[1.125rem] shrink-0 text-[#D4AF37]" />
       )}
     </button>
   );
 });
 
-interface ChannelCardProps {
+interface ChannelRowProps {
   item: StalkerMediaItem;
-  imgUrl: string | null;
   isFav: boolean;
   focusKey: string;
   isDefault: boolean;
@@ -140,9 +131,9 @@ interface ChannelCardProps {
   onLongPress: () => void;
 }
 
-const ChannelCard: React.FC<ChannelCardProps> = React.memo(({
+/** 1:1 Android item_channel_row.xml: centered text-only 68dp (4.25rem), 20dp (1.25rem) radius, 13.5sp (0.84375rem) bold */
+const ChannelRowCard: React.FC<ChannelRowProps> = React.memo(({
   item,
-  imgUrl,
   isFav,
   focusKey,
   isDefault,
@@ -158,25 +149,20 @@ const ChannelCard: React.FC<ChannelCardProps> = React.memo(({
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
       {...handlers}
-      className={`relative flex h-[11.75rem] w-full flex-col rounded-[0.95rem] border p-3 text-left ${
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onLongPress();
+      }}
+      className={`relative flex h-[4.25rem] w-full items-center justify-center rounded-[1.25rem] border px-[0.875rem] py-[0.75rem] text-center ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
-      <div className="mb-2.5 flex h-[5.75rem] w-full shrink-0 items-center justify-center overflow-hidden rounded-[0.75rem] bg-[#141311] p-2.5">
-        <MediaImage src={imgUrl} alt={item.name} mediaType="itv" fit="contain" />
-      </div>
-      <div className="font-arabic line-clamp-2 min-h-[2.15rem] text-center text-[0.76rem] font-bold leading-snug text-[#F4F1EA]">
+      <div className="font-arabic line-clamp-2 w-full px-[0.5rem] text-center text-[0.84375rem] font-bold leading-[1.15] text-[#F4F1EA]">
         {item.name}
       </div>
-      <div className="mt-auto pt-1 text-center text-[0.62rem] tabular-nums text-[#7A7872]">
-        {item.number ? `CH ${item.number}` : 'Live TV'}
-      </div>
       {isFav && (
-        <span
-          aria-hidden="true"
-          className="absolute right-2.5 top-2.5 flex h-[1.45rem] w-[1.45rem] items-center justify-center rounded-full bg-[#121212]/85"
-        >
-          <Star className="h-[0.8rem] w-[0.8rem] fill-[#D4AF37] text-[#D4AF37]" />
+        <span aria-hidden="true" className="absolute right-[0.625rem] top-[0.5rem]">
+          <ZenStarFilledIcon className="h-[0.875rem] w-[0.875rem] text-[#D4AF37]" />
         </span>
       )}
     </button>
@@ -194,6 +180,7 @@ interface PosterCardProps {
   onLongPress: () => void;
 }
 
+/** 1:1 Android item_stalker_media_card.xml: 248dp (15.5rem) tall, 174dp (10.875rem) poster, 20dp radius */
 const PosterCard: React.FC<PosterCardProps> = React.memo(({
   item,
   mediaType,
@@ -213,32 +200,28 @@ const PosterCard: React.FC<PosterCardProps> = React.memo(({
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
       {...handlers}
-      className={`relative flex h-[16.5rem] w-full flex-col rounded-[0.95rem] border p-2.5 text-center ${
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onLongPress();
+      }}
+      className={`relative flex h-[15.5rem] w-full flex-col items-center rounded-[1.25rem] border px-[0.5rem] pb-[0.625rem] pt-[0.5rem] text-center ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
-      {/* 1:1 ZenTV item_stalker_media_card: un-cropped fitCenter poster frame */}
-      <div className="flex h-[11.2rem] w-full shrink-0 items-center justify-center overflow-hidden rounded-[0.75rem] bg-[#141311] p-1.5">
+      <div className="zen-logo-vignette flex h-[10.875rem] w-full shrink-0 items-center justify-center overflow-hidden p-[0.125rem]">
         <MediaImage src={imgUrl} alt={item.name} mediaType={mediaType} fit="contain" />
       </div>
-      <div className="mt-2 flex flex-1 flex-col justify-between px-1 pb-0.5">
-        <div className="font-arabic line-clamp-2 min-h-[2.1rem] text-[0.74rem] font-bold leading-snug text-[#F4F1EA]">
+      <div className="mt-[0.5rem] flex w-full flex-1 flex-col justify-center px-[0.25rem]">
+        <div className="font-arabic line-clamp-2 text-center text-[0.8125rem] font-bold leading-[1.12] text-[#F4F1EA]">
           {item.name}
         </div>
-        {(item.year || item.rating) && (
-          <div className="mt-0.5 flex items-center justify-center gap-1.5 text-[0.62rem] tabular-nums text-[#9E9B93]">
-            {item.year && <span>{item.year}</span>}
-            {item.year && item.rating && <span aria-hidden="true">·</span>}
-            {item.rating && <span className="text-[#D4AF37]">{item.rating}</span>}
-          </div>
-        )}
       </div>
       {isFav && (
         <span
           aria-hidden="true"
-          className="absolute right-3 top-3 flex h-[1.45rem] w-[1.45rem] items-center justify-center rounded-full bg-[#121212]/85"
+          className="absolute right-[0.625rem] top-[0.625rem] flex h-[1.375rem] w-[1.375rem] items-center justify-center rounded-[0.375rem] border border-[#D4AF37] bg-[#262215]"
         >
-          <Star className="h-[0.8rem] w-[0.8rem] fill-[#D4AF37] text-[#D4AF37]" />
+          <ZenStarFilledIcon className="h-[0.875rem] w-[0.875rem] text-[#D4AF37]" />
         </span>
       )}
     </button>
@@ -271,11 +254,9 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
   const [loadingItems, setLoadingItems] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Series / Season drill-down stack
   const [activeShow, setActiveShow] = useState<StalkerMediaItem | null>(null);
   const [activeSeason, setActiveSeason] = useState<StalkerMediaItem | null>(null);
 
-  // Deep search results shown right from Categories view when user types a query
   const [crossSearchItems, setCrossSearchItems] = useState<StalkerMediaItem[]>([]);
   const [searchingAcross, setSearchingAcross] = useState(false);
 
@@ -286,7 +267,6 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
   const catScrollRef = useRef<HTMLDivElement | null>(null);
   const itemScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // O(1) Set lookups instead of O(N) array scan inside virtualized render loops
   const favItemKeys = useMemo(() => {
     const set = new Set<string>();
     for (let i = 0; i < favorites.length; i++) {
@@ -309,7 +289,6 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
     return set;
   }, [favoriteCategories, portal.id]);
 
-  // Reset drill-down when switching section
   useEffect(() => {
     setActiveShow(null);
     setActiveSeason(null);
@@ -378,7 +357,6 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section, portal.id]);
 
-  // Load items (fetches up to 3 pages in parallel during search for deeper results)
   const loadList = useCallback(
     async (targetPage: number, append: boolean, forceRefresh = false) => {
       if (!section || !activeCategory) return;
@@ -498,7 +476,6 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section, activeCategory?.id, activeShow?.id, activeSeason?.id, searchQuery]);
 
-  // Cross-section deep search when typing a query on Categories view
   useEffect(() => {
     if (!section || activeCategory || !searchQuery.trim()) {
       setCrossSearchItems([]);
@@ -640,32 +617,28 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
     return () => window.removeEventListener('zentv:step-back', onStepBack);
   }, [activeSeason, activeShow, activeCategory, section, handleHeaderBack]);
 
-  // === VIEW 1: Section Chooser (Live TV / Movies / Shows) ===
+  // === VIEW 1: Section Chooser (1:1 item_stalker_section_card.xml) ===
   if (!section) {
     return (
-      <div className="zen-fade-in px-8 py-6">
-        <div className="mb-7 flex items-center gap-4">
+      <div className="zen-fade-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]">
+        <div className="mb-[0.625rem] flex min-h-[2.875rem] shrink-0 items-center">
           <button
             type="button"
             data-focusable="true"
             data-focus-scale="subtle"
             onClick={onBackToHome}
-            aria-label="Back to Home"
-            className="flex h-[2.65rem] w-[2.65rem] shrink-0 items-center justify-center rounded-[0.75rem] border border-[#2C2C2C] bg-[#1C1A17] text-[#F4F1EA]"
+            aria-label="Back"
+            className="zen-btn-secondary mr-[0.75rem] flex h-[2.375rem] items-center px-[0.875rem]"
           >
-            <ArrowLeft className="h-[1.2rem] w-[1.2rem]" />
+            <ZenBackIcon className="h-[1rem] w-[1rem]" />
+            <span className="ml-[0.375rem] text-[0.75rem] font-bold text-[#9E9B93]">Home</span>
           </button>
-          <div className="min-w-0">
-            <h1 className="font-arabic truncate font-display text-[1.5rem] font-bold tracking-tight text-[#F4F1EA]">
-              {portal.name}
-            </h1>
-            <div className="mt-0.5 flex items-center gap-2 text-[0.68rem] text-[#9E9B93]">
-              <span className="font-mono">{portal.macAddress}</span>
-            </div>
-          </div>
+          <h1 className="font-arabic min-w-0 flex-1 truncate font-display text-[1.125rem] font-bold text-[#F4F1EA]">
+            {portal.name}
+          </h1>
         </div>
 
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+        <div className="grid grid-cols-3 gap-[0.75rem] pt-[0.5rem]">
           {SECTION_CARDS.map((card, idx) => {
             const Icon = card.icon;
             return (
@@ -679,13 +652,16 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
                   rememberFocus(sectionScopeKey, `section:${card.type}`);
                   onSelectSection(card.type);
                 }}
-                className="flex h-[12rem] flex-col items-center justify-center rounded-[1rem] border border-[#2C2C2C] bg-[#1E1E1E] p-6 text-center"
+                className="flex min-h-[8.25rem] flex-col items-center justify-center rounded-[1.25rem] border border-[#2C2C2C] bg-[#1E1E1E] p-[1.125rem] text-center"
               >
-                <div className="zen-icon-chip flex h-[3.4rem] w-[3.4rem] items-center justify-center rounded-[0.85rem] text-[#D4AF37]">
-                  <Icon className="h-[1.6rem] w-[1.6rem]" strokeWidth={1.8} />
+                <div className="zen-logo-vignette flex h-[3.375rem] w-[3.375rem] items-center justify-center p-[0.75rem] text-[#D4AF37]">
+                  <Icon className="h-full w-full" />
                 </div>
-                <div className="mt-3.5 font-display text-[1.08rem] font-bold text-[#F4F1EA]">
+                <div className="mt-[0.75rem] font-display text-[1rem] font-bold text-[#F4F1EA]">
                   {card.title}
+                </div>
+                <div className="mt-[0.25rem] text-[0.71875rem] text-[#9E9B93]">
+                  {card.sub}
                 </div>
               </button>
             );
@@ -697,38 +673,38 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
 
   const sectionLabel = section === 'itv' ? 'Live TV' : section === 'vod' ? 'Movies' : 'Shows';
 
-  // === VIEW 2: Categories ONLY Screen ===
+  // === VIEW 2: Categories Screen (2 columns matching Android getPlaylistAndCategorySpanCount) ===
   if (!activeCategory) {
     return (
-      <div className="zen-fade-in flex h-full flex-col overflow-hidden">
-        <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[#2B2823] px-8 py-4">
-          <div className="flex min-w-0 items-center gap-3.5">
+      <div className="zen-fade-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]">
+        <div className="mb-[0.625rem] flex min-h-[2.875rem] shrink-0 items-center justify-between">
+          <div className="flex min-w-0 flex-1 items-center">
             <button
               type="button"
               data-focusable="true"
               data-focus-scale="subtle"
               onClick={handleHeaderBack}
               aria-label="Back"
-              className="flex h-[2.6rem] w-[2.6rem] shrink-0 items-center justify-center rounded-[0.75rem] border border-[#2C2C2C] bg-[#1C1A17] text-[#F4F1EA]"
+              className="zen-btn-secondary mr-[0.75rem] flex h-[2.375rem] shrink-0 items-center px-[0.875rem]"
             >
-              <ArrowLeft className="h-[1.15rem] w-[1.15rem]" />
+              <ZenBackIcon className="h-[1rem] w-[1rem]" />
+              <span className="ml-[0.375rem] text-[0.75rem] font-bold text-[#9E9B93]">{portal.name}</span>
             </button>
-            <div className="min-w-0">
-              <h1 className="truncate font-display text-[1.35rem] font-bold text-[#F4F1EA]">
-                {sectionLabel}
-              </h1>
-              <div className="mt-0.5 flex items-center gap-2 text-[0.68rem] text-[#9E9B93]">
-                <span className="truncate">{portal.name}</span>
-                <span aria-hidden="true">·</span>
-                <span className="tabular-nums">{categories.length.toLocaleString()}</span>
-              </div>
-            </div>
+            <h1 className="truncate font-display text-[1.125rem] font-bold text-[#F4F1EA]">
+              {sectionLabel}
+            </h1>
+            {categories.length > 0 && (
+              <span className="ml-[0.625rem] flex h-[1.375rem] shrink-0 items-center rounded-[0.375rem] border border-[#D4AF37] bg-[#262215] px-[0.5625rem] text-[0.6875rem] font-bold tabular-nums text-[#D4AF37]">
+                {categories.length.toLocaleString()}
+              </span>
+            )}
           </div>
 
           <button
             type="button"
             data-focusable="true"
             data-focus-scale="subtle"
+            aria-label="Refresh"
             onClick={() => {
               categoryCache.delete(`${portal.id}:${section}`);
               setCategories([]);
@@ -742,34 +718,33 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
                 .catch((err) => setError(err instanceof Error ? err.message : 'Failed to refresh categories.'))
                 .finally(() => setLoadingCats(false));
             }}
-            className="flex h-[2.55rem] shrink-0 items-center gap-2 rounded-[0.75rem] border border-[#2C2C2C] bg-[#1C1A17] px-4 text-[0.78rem] font-semibold text-[#F4F1EA]"
+            className="zen-add-square ml-[0.75rem] flex h-[2.875rem] w-[2.875rem] shrink-0 items-center justify-center text-[#D4AF37]"
           >
-            <RefreshCw className={`h-[0.95rem] w-[0.95rem] text-[#D4AF37] ${loadingCats ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
+            <ZenRefreshIcon className={`h-[1.375rem] w-[1.375rem] ${loadingCats ? 'animate-spin' : ''}`} />
           </button>
         </div>
 
-        <div ref={catScrollRef} className="zen-scroll min-h-0 flex-1 px-8 py-5">
+        <div ref={catScrollRef} className="zen-scroll min-h-0 flex-1 pb-[1.5rem] pt-[0.25rem]">
           {error && (
-            <div className="mb-5 rounded-[0.9rem] border border-[#E05353]/40 bg-[#2D1818] px-5 py-4 text-[0.78rem] text-[#F4B4B4]">
+            <div className="mb-[0.875rem] rounded-[0.75rem] border border-[#E05353]/40 bg-[#2D1818] px-[1rem] py-[0.75rem] text-[0.8125rem] text-[#F4B4B4]">
               {error}
             </div>
           )}
 
           {loadingCats && categories.length === 0 ? (
-            <div className="flex h-[15rem] flex-col items-center justify-center gap-3 text-[#9E9B93]">
-              <Loader2 className="h-[2rem] w-[2rem] animate-spin text-[#D4AF37]" />
-              <span className="text-[0.82rem]">Loading categories…</span>
+            <div className="flex h-[15rem] flex-col items-center justify-center text-[#9E9B93]">
+              <Loader2 className="h-[2.25rem] w-[2.25rem] animate-spin text-[#D4AF37]" />
+              <span className="mt-[0.75rem] text-[0.875rem]">Loading categories…</span>
             </div>
           ) : (
             <>
               {visibleCategories.length > 0 && (
                 <VirtualGrid
                   items={visibleCategories}
-                  rowHeightRem={4.35}
-                  gapRem={0.85}
+                  rowHeightRem={3.75}
+                  gapRem={0.625}
                   scrollContainerRef={catScrollRef}
-                  getColumns={(w) => (w >= 980 ? 3 : w >= 620 ? 2 : 1)}
+                  getColumns={(_px, dp) => ((dp ?? 738) >= 520 ? 2 : 1)}
                   getItemKey={(cat) => cat.id}
                   getFocusKey={(cat) => `cat:${cat.id}`}
                   initialFocusKey={recallFocus(catsScopeKey)}
@@ -787,14 +762,15 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
                 />
               )}
 
-              {/* Cross-section deep search results when searching from Categories */}
               {searchQuery.trim() && (
-                <div className="mt-7">
-                  <div className="mb-3.5 flex items-center gap-2 text-[0.82rem] font-semibold text-[#F4F1EA]">
+                <div className="mt-[1.25rem]">
+                  <div className="mb-[0.75rem] flex items-center text-[0.875rem] font-bold text-[#F4F1EA]">
                     <span>Matching {sectionLabel}</span>
-                    {searchingAcross && <Loader2 className="h-[0.95rem] w-[0.95rem] animate-spin text-[#D4AF37]" />}
+                    {searchingAcross && (
+                      <Loader2 className="ml-[0.5rem] h-[1rem] w-[1rem] animate-spin text-[#D4AF37]" />
+                    )}
                     {!searchingAcross && (
-                      <span className="text-[0.72rem] font-normal text-[#9E9B93]">
+                      <span className="ml-[0.5rem] text-[0.75rem] font-normal text-[#9E9B93]">
                         {crossSearchItems.length} found
                       </span>
                     )}
@@ -802,23 +778,23 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
                   {crossSearchItems.length > 0 && (
                     <VirtualGrid
                       items={crossSearchItems}
-                      rowHeightRem={section === 'itv' ? 11.75 : 16.5}
-                      gapRem={0.95}
+                      rowHeightRem={section === 'itv' ? 4.25 : 15.5}
+                      gapRem={section === 'itv' ? 0.5 : 0.75}
                       scrollContainerRef={catScrollRef}
-                      getColumns={(w) =>
-                        section === 'itv'
-                          ? w >= 980 ? 4 : w >= 700 ? 3 : 2
-                          : w >= 1120 ? 5 : w >= 840 ? 4 : w >= 580 ? 3 : 2
-                      }
+                      getColumns={(_px, dp) => {
+                        const w = dp ?? 738;
+                        return section === 'itv'
+                          ? w >= 680 ? 3 : w >= 400 ? 2 : 1
+                          : w >= 680 ? 4 : w >= 460 ? 3 : 2;
+                      }}
                       getItemKey={(item) => `s_${item.id}_${item.seriesNumber || 0}`}
                       renderItem={(item) => {
                         const imgUrl = getProxiedImageUrl(item.logoUrl, portal);
                         const fk = `search:${item.id}:${item.seriesNumber || 0}`;
                         const isFav = favItemKeys.has(`${item.mediaType}|${item.id}`);
                         return section === 'itv' ? (
-                          <ChannelCard
+                          <ChannelRowCard
                             item={item}
-                            imgUrl={imgUrl}
                             isFav={isFav}
                             focusKey={fk}
                             isDefault={false}
@@ -844,8 +820,13 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
               )}
 
               {visibleCategories.length === 0 && !searchingAcross && crossSearchItems.length === 0 && (
-                <div className="flex h-[14rem] flex-col items-center justify-center rounded-[1rem] border border-[#2B2823] bg-[#1C1A17] text-center">
-                  <p className="text-[0.95rem] font-semibold text-[#F4F1EA]">No results</p>
+                <div className="flex h-[14rem] flex-col items-center justify-center text-center">
+                  <p className="font-display text-[1rem] font-bold text-[#F4F1EA]">
+                    Nothing matched your search
+                  </p>
+                  <p className="mt-[0.375rem] text-[0.8125rem] text-[#9E9B93]">
+                    Try another search or clear the filter.
+                  </p>
                 </div>
               )}
             </>
@@ -855,7 +836,7 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
     );
   }
 
-  // === VIEW 3: Inside Category (Channels / Movies / Shows / Episodes) ===
+  // === VIEW 3: Inside Category ===
   const heading = activeSeason
     ? activeSeason.name
     : activeShow
@@ -863,77 +844,71 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
       : activeCategory.title;
 
   return (
-    <div className="zen-fade-in flex h-full flex-col overflow-hidden">
-      <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[#2B2823] px-8 py-4">
-        <div className="flex min-w-0 items-center gap-3.5">
+    <div className="zen-fade-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]">
+      <div className="mb-[0.625rem] flex min-h-[2.875rem] shrink-0 items-center justify-between">
+        <div className="flex min-w-0 flex-1 items-center">
           <button
             type="button"
             data-focusable="true"
             data-focus-scale="subtle"
             onClick={handleHeaderBack}
             aria-label="Back"
-            className="flex h-[2.6rem] w-[2.6rem] shrink-0 items-center justify-center rounded-[0.75rem] border border-[#2C2C2C] bg-[#1C1A17] text-[#F4F1EA]"
+            className="zen-btn-secondary mr-[0.75rem] flex h-[2.375rem] shrink-0 items-center px-[0.875rem]"
           >
-            <ArrowLeft className="h-[1.15rem] w-[1.15rem]" />
+            <ZenBackIcon className="h-[1rem] w-[1rem]" />
+            <span className="ml-[0.375rem] text-[0.75rem] font-bold text-[#9E9B93]">{sectionLabel}</span>
           </button>
-          <div className="min-w-0">
-            <h1 className="font-arabic truncate font-display text-[1.25rem] font-bold text-[#F4F1EA]">
-              {heading}
-            </h1>
-            <div className="mt-0.5 flex items-center gap-2 text-[0.68rem] text-[#9E9B93]">
-              <span>{sectionLabel}</span>
-              {totalItems > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">{visibleItems.length.toLocaleString()}</span>
-                </>
-              )}
-            </div>
-          </div>
+          <h1 className="font-arabic min-w-0 flex-1 truncate font-display text-[1.125rem] font-bold text-[#F4F1EA]">
+            {heading}
+          </h1>
+          {totalItems > 0 && (
+            <span className="ml-[0.625rem] flex h-[1.375rem] shrink-0 items-center rounded-[0.375rem] border border-[#D4AF37] bg-[#262215] px-[0.5625rem] text-[0.6875rem] font-bold tabular-nums text-[#D4AF37]">
+              {visibleItems.length.toLocaleString()}
+            </span>
+          )}
         </div>
 
         <button
           type="button"
           data-focusable="true"
           data-focus-scale="subtle"
+          aria-label="Refresh"
           onClick={() => void loadList(1, false, true)}
-          className="flex h-[2.55rem] shrink-0 items-center gap-2 rounded-[0.75rem] border border-[#2C2C2C] bg-[#1C1A17] px-4 text-[0.78rem] font-semibold text-[#F4F1EA]"
+          className="zen-add-square ml-[0.75rem] flex h-[2.875rem] w-[2.875rem] shrink-0 items-center justify-center text-[#D4AF37]"
         >
-          <RefreshCw className={`h-[0.95rem] w-[0.95rem] text-[#D4AF37] ${loadingItems ? 'animate-spin' : ''}`} />
-          <span>Refresh</span>
+          <ZenRefreshIcon className={`h-[1.375rem] w-[1.375rem] ${loadingItems ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
-      <div ref={itemScrollRef} className="zen-scroll min-h-0 flex-1 px-8 py-5">
+      <div ref={itemScrollRef} className="zen-scroll min-h-0 flex-1 pb-[1.5rem] pt-[0.25rem]">
         {error && (
-          <div className="mb-5 rounded-[0.9rem] border border-[#E05353]/40 bg-[#2D1818] px-5 py-4 text-[0.78rem] text-[#F4B4B4]">
+          <div className="mb-[0.875rem] rounded-[0.75rem] border border-[#E05353]/40 bg-[#2D1818] px-[1rem] py-[0.75rem] text-[0.8125rem] text-[#F4B4B4]">
             {error}
           </div>
         )}
 
         {loadingItems && visibleItems.length === 0 ? (
-          <div className="flex h-[15rem] flex-col items-center justify-center gap-3 text-[#9E9B93]">
-            <Loader2 className="h-[2rem] w-[2rem] animate-spin text-[#D4AF37]" />
-            <span className="text-[0.82rem]">Loading {heading}…</span>
+          <div className="flex h-[15rem] flex-col items-center justify-center text-[#9E9B93]">
+            <Loader2 className="h-[2.25rem] w-[2.25rem] animate-spin text-[#D4AF37]" />
+            <span className="mt-[0.75rem] text-[0.875rem]">Loading {heading}…</span>
           </div>
         ) : visibleItems.length === 0 ? (
-          <div className="flex h-[15rem] flex-col items-center justify-center rounded-[1rem] border border-[#2B2823] bg-[#1C1A17] text-center">
-            <p className="text-[0.95rem] font-semibold text-[#F4F1EA]">No results</p>
+          <div className="flex h-[15rem] flex-col items-center justify-center text-center">
+            <p className="font-display text-[1rem] font-bold text-[#F4F1EA]">No channels here</p>
           </div>
         ) : section === 'itv' ? (
           <VirtualGrid
             items={visibleItems}
-            rowHeightRem={11.75}
-            gapRem={0.95}
+            rowHeightRem={4.25}
+            gapRem={0.5}
             scrollContainerRef={itemScrollRef}
-            getColumns={(w) => (w >= 980 ? 4 : w >= 700 ? 3 : 2)}
+            getColumns={(_px, dp) => ((dp ?? 738) >= 680 ? 3 : (dp ?? 738) >= 400 ? 2 : 1)}
             getItemKey={(item) => `${item.id}_${item.cmd}`}
             getFocusKey={(item) => `item:${item.id}:${item.seriesNumber || 0}`}
             initialFocusKey={recallFocus(itemsScopeKey)}
             renderItem={(item, idx) => (
-              <ChannelCard
+              <ChannelRowCard
                 item={item}
-                imgUrl={getProxiedImageUrl(item.logoUrl, portal)}
                 isFav={favItemKeys.has(`${item.mediaType}|${item.id}`)}
                 focusKey={`item:${item.id}:${item.seriesNumber || 0}`}
                 isDefault={idx === 0}
@@ -945,8 +920,8 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
         ) : activeShow && (activeSeason || activeShow.seriesNumbers?.length) ? (
           <VirtualGrid
             items={visibleItems}
-            rowHeightRem={4.2}
-            gapRem={0.65}
+            rowHeightRem={4.25}
+            gapRem={0.5}
             scrollContainerRef={itemScrollRef}
             getColumns={() => 1}
             getItemKey={(item) => `${item.id}_${item.seriesNumber || 0}`}
@@ -960,30 +935,32 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
                 data-focus-default={idx === 0 ? 'true' : undefined}
                 data-focus-scale="subtle"
                 onClick={() => handleItemActivate(item, visibleItems)}
-                className="flex h-[4.2rem] w-full items-center justify-between gap-4 rounded-[0.85rem] border border-[#2C2C2C] bg-[#1E1E1E] px-4 text-left"
+                className="flex h-[4.25rem] w-full items-center justify-between rounded-[1.25rem] border border-[#2C2C2C] bg-[#1E1E1E] px-[1rem] text-left"
               >
-                <div className="flex min-w-0 items-center gap-3.5">
-                  <div className="zen-icon-chip flex h-[2.3rem] w-[2.3rem] shrink-0 items-center justify-center rounded-[0.55rem] text-[#D4AF37]">
+                <div className="flex min-w-0 flex-1 items-center">
+                  <div className="zen-icon-chip flex h-[2.375rem] w-[2.375rem] shrink-0 items-center justify-center text-[#D4AF37]">
                     <Play className="h-[1rem] w-[1rem]" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="font-arabic truncate text-[0.82rem] font-semibold text-[#F4F1EA]">
+                  <div className="ml-[0.875rem] min-w-0 flex-1">
+                    <div className="font-arabic truncate text-[0.875rem] font-bold text-[#F4F1EA]">
                       {item.name}
                     </div>
-                    {item.year && <div className="text-[0.65rem] text-[#9E9B93]">{item.year}</div>}
+                    {item.year && <div className="text-[0.75rem] text-[#9E9B93]">{item.year}</div>}
                   </div>
                 </div>
-                <span className="shrink-0 text-[0.72rem] font-bold text-[#D4AF37]">Play</span>
+                <span className="ml-[0.75rem] shrink-0 text-[0.8125rem] font-bold text-[#D4AF37]">
+                  Play
+                </span>
               </button>
             )}
           />
         ) : (
           <VirtualGrid
             items={visibleItems}
-            rowHeightRem={16.5}
-            gapRem={0.95}
+            rowHeightRem={15.5}
+            gapRem={0.75}
             scrollContainerRef={itemScrollRef}
-            getColumns={(w) => (w >= 1120 ? 5 : w >= 840 ? 4 : w >= 580 ? 3 : 2)}
+            getColumns={(_px, dp) => ((dp ?? 738) >= 680 ? 4 : (dp ?? 738) >= 460 ? 3 : 2)}
             getItemKey={(item) => `${item.id}_${item.cmd}`}
             getFocusKey={(item) => `item:${item.id}:${item.seriesNumber || 0}`}
             initialFocusKey={recallFocus(itemsScopeKey)}
@@ -1003,16 +980,16 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
         )}
 
         {hasMore && !activeShow && (
-          <div className="mt-7 flex justify-center">
+          <div className="mt-[1.25rem] flex justify-center">
             <button
               type="button"
               data-focusable="true"
               data-focus-scale="subtle"
               disabled={loadingItems}
               onClick={() => void loadList(page + 1, true)}
-              className="flex items-center gap-2 rounded-[0.75rem] border border-[#D4AF37] bg-[#262215] px-6 py-2.5 text-[0.78rem] font-bold text-[#D4AF37] disabled:opacity-50"
+              className="flex h-[2.75rem] items-center rounded-[0.625rem] border border-[#D4AF37] bg-[#262215] px-[1.5rem] text-[0.875rem] font-bold text-[#D4AF37] disabled:opacity-50"
             >
-              {loadingItems && <Loader2 className="h-[0.95rem] w-[0.95rem] animate-spin" />}
+              {loadingItems && <Loader2 className="mr-[0.5rem] h-[1rem] w-[1rem] animate-spin" />}
               Load More
             </button>
           </div>

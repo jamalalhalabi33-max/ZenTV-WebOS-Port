@@ -1,13 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Folder, Loader2, RefreshCw, Star, Tv } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import type { M3uPlaylist, StalkerFavorite, StalkerMediaItem } from '../types';
-import { fetchM3uPlaylistText, getProxiedImageUrl } from '../lib/api';
+import { fetchM3uPlaylistText } from '../lib/api';
 import { recallFocus, rememberFocus, waitAndFocus } from '../lib/dpad';
 import { parseM3uPlaylist, type M3uEntry } from '../lib/m3uParser';
 import { filterAndRank } from '../lib/searchMatcher';
 import { useLongPress } from '../hooks/useLongPress';
-import { MediaImage } from './MediaImage';
 import { VirtualGrid } from './VirtualGrid';
+import {
+  ZenBackIcon,
+  ZenPlaylistsPngIcon,
+  ZenRefreshIcon,
+  ZenStarFilledIcon,
+} from './ZenIcons';
 
 interface PlaylistBrowserViewProps {
   playlist: M3uPlaylist;
@@ -50,45 +55,40 @@ const GroupCard: React.FC<{
     data-focus-default={isDefault ? 'true' : undefined}
     data-card-variant={isAll ? 'gold' : undefined}
     onClick={onOpen}
-    className={`flex h-[4.6rem] w-full items-center gap-3 rounded-[0.9rem] border px-3.5 py-3 text-left ${
+    className={`flex h-[3.75rem] w-full items-center rounded-[1.25rem] border px-[0.875rem] py-[0.75rem] text-left ${
       isAll ? 'zen-cat-all' : 'border-[#2C2C2C] bg-[#1E1E1E]'
     }`}
   >
-    <div
-      className={`flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center rounded-[0.55rem] ${
-        isAll ? 'bg-[#141311]/55 text-[#FFE88A]' : 'bg-[#141311] text-[#D4AF37]'
-      }`}
-    >
-      {isAll ? <Tv className="h-[1rem] w-[1rem]" strokeWidth={2} /> : <Folder className="h-[1rem] w-[1rem]" />}
-    </div>
-    <div className="min-w-0 flex-1">
+    <ZenPlaylistsPngIcon className="h-[1.375rem] w-[1.375rem] shrink-0" />
+    <div className="ml-[0.75rem] mr-[0.5rem] min-w-0 flex-1">
       <div
-        className={`font-arabic truncate text-[0.78rem] font-bold ${
+        className={`font-arabic truncate text-[0.875rem] font-bold ${
           isAll ? 'text-[#FFF7DE]' : 'text-[#F4F1EA]'
         }`}
       >
         {title}
       </div>
-      <div
-        className={`mt-0.5 text-[0.62rem] tabular-nums ${
-          isAll ? 'text-[#F4E3AE]' : 'text-[#9E9B93]'
-        }`}
-      >
-        {count.toLocaleString()} channels
-      </div>
     </div>
+    <span
+      className={`flex h-[1.375rem] shrink-0 items-center rounded-[0.375rem] border px-[0.5625rem] text-[0.6875rem] font-bold tabular-nums ${
+        isAll
+          ? 'border-[#FFE88A]/60 bg-[#141311]/55 text-[#FFF7DE]'
+          : 'border-[#D4AF37] bg-[#262215] text-[#D4AF37]'
+      }`}
+    >
+      {count.toLocaleString()}
+    </span>
   </button>
 ));
 
 const M3uChannelCard: React.FC<{
   item: StalkerMediaItem;
-  imgUrl: string | null;
   isFav: boolean;
   focusKey: string;
   isDefault: boolean;
   onOpen: () => void;
   onLongPress: () => void;
-}> = React.memo(({ item, imgUrl, isFav, focusKey, isDefault, onOpen, onLongPress }) => {
+}> = React.memo(({ item, isFav, focusKey, isDefault, onOpen, onLongPress }) => {
   const handlers = useLongPress(onOpen, onLongPress);
   return (
     <button
@@ -98,25 +98,20 @@ const M3uChannelCard: React.FC<{
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
       {...handlers}
-      className={`relative flex h-[11.75rem] w-full flex-col rounded-[0.95rem] border p-3 text-left ${
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onLongPress();
+      }}
+      className={`relative flex h-[4.25rem] w-full items-center justify-center rounded-[1.25rem] border px-[0.875rem] py-[0.75rem] text-center ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
-      <div className="mb-2.5 flex h-[5.75rem] w-full shrink-0 items-center justify-center overflow-hidden rounded-[0.75rem] bg-[#141311] p-2.5">
-        <MediaImage src={imgUrl} alt={item.name} mediaType="itv" fit="contain" />
-      </div>
-      <div className="font-arabic line-clamp-2 min-h-[2.15rem] text-center text-[0.76rem] font-bold leading-snug text-[#F4F1EA]">
+      <div className="font-arabic line-clamp-2 w-full px-[0.5rem] text-center text-[0.84375rem] font-bold leading-[1.15] text-[#F4F1EA]">
         {item.name}
       </div>
-      <div className="mt-auto truncate pt-1 text-center text-[0.62rem] text-[#7A7872]">
-        {item.categoryId || 'Live TV'}
-      </div>
       {isFav && (
-        <span
-          aria-hidden="true"
-          className="absolute right-2.5 top-2.5 flex h-[1.45rem] w-[1.45rem] items-center justify-center rounded-full bg-[#121212]/85"
-        >
-          <Star className="h-[0.8rem] w-[0.8rem] fill-[#D4AF37] text-[#D4AF37]" />
+        <span aria-hidden="true" className="absolute right-[0.625rem] top-[0.5rem]">
+          <ZenStarFilledIcon className="h-[0.875rem] w-[0.875rem] text-[#D4AF37]" />
         </span>
       )}
     </button>
@@ -233,7 +228,6 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
     return out;
   }, [groups, groupCounts, entries.length, searchQuery]);
 
-  // Filter raw M3uEntry objects FIRST (avoids allocating 100k StalkerMediaItem wrappers on every search!)
   const visibleEntries = useMemo(() => {
     const base =
       activeGroup && activeGroup !== '*'
@@ -243,66 +237,67 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
   }, [entries, activeGroup, searchQuery]);
 
   const heading = activeGroup === null ? playlist.name : activeGroup === '*' ? 'All Channels' : activeGroup;
+  const badgeCount =
+    activeGroup === null ? groups.length : visibleEntries.length;
 
   return (
-    <div className="zen-fade-in flex h-full flex-col overflow-hidden">
-      <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[#2B2823] px-8 py-4">
-        <div className="flex min-w-0 items-center gap-3.5">
+    <div className="zen-fade-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]">
+      <div className="mb-[0.625rem] flex min-h-[2.875rem] shrink-0 items-center justify-between">
+        <div className="flex min-w-0 flex-1 items-center">
           <button
             type="button"
             data-focusable="true"
             data-focus-scale="subtle"
             onClick={handleHeaderBack}
             aria-label="Back"
-            className="flex h-[2.6rem] w-[2.6rem] shrink-0 items-center justify-center rounded-[0.75rem] border border-[#2C2C2C] bg-[#1C1A17] text-[#F4F1EA]"
+            className="zen-btn-secondary mr-[0.75rem] flex h-[2.375rem] shrink-0 items-center px-[0.875rem]"
           >
-            <ArrowLeft className="h-[1.15rem] w-[1.15rem]" />
+            <ZenBackIcon className="h-[1rem] w-[1rem]" />
+            <span className="ml-[0.375rem] text-[0.75rem] font-bold text-[#9E9B93]">
+              {activeGroup === null ? 'Home' : playlist.name}
+            </span>
           </button>
-          <div className="min-w-0">
-            <h1 className="font-arabic truncate font-display text-[1.35rem] font-bold text-[#F4F1EA]">
-              {heading}
-            </h1>
-            <div className="mt-0.5 flex items-center gap-2 text-[0.68rem] text-[#9E9B93]">
-              <span>M3U Playlist</span>
-              <span aria-hidden="true">·</span>
-              <span className="tabular-nums">
-                {activeGroup === null ? `${groups.length.toLocaleString()} groups` : `${visibleEntries.length.toLocaleString()} channels`}
-              </span>
-            </div>
-          </div>
+          <h1 className="font-arabic min-w-0 flex-1 truncate font-display text-[1.125rem] font-bold text-[#F4F1EA]">
+            {heading}
+          </h1>
+          {badgeCount > 0 && (
+            <span className="ml-[0.625rem] flex h-[1.375rem] shrink-0 items-center rounded-[0.375rem] border border-[#D4AF37] bg-[#262215] px-[0.5625rem] text-[0.6875rem] font-bold tabular-nums text-[#D4AF37]">
+              {badgeCount.toLocaleString()}
+            </span>
+          )}
         </div>
 
         <button
           type="button"
           data-focusable="true"
           data-focus-scale="subtle"
+          aria-label="Refresh"
           onClick={() => void loadPlaylist(true)}
-          className="flex h-[2.55rem] shrink-0 items-center gap-2 rounded-[0.75rem] border border-[#2C2C2C] bg-[#1C1A17] px-4 text-[0.78rem] font-semibold text-[#F4F1EA]"
+          className="zen-add-square ml-[0.75rem] flex h-[2.875rem] w-[2.875rem] shrink-0 items-center justify-center text-[#D4AF37]"
         >
-          <RefreshCw className={`h-[0.95rem] w-[0.95rem] text-[#D4AF37] ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh</span>
+          <ZenRefreshIcon className={`h-[1.375rem] w-[1.375rem] ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
-      <div ref={scrollRef} className="zen-scroll min-h-0 flex-1 px-8 py-5">
+      <div ref={scrollRef} className="zen-scroll min-h-0 flex-1 pb-[1.5rem] pt-[0.25rem]">
         {error && (
-          <div className="mb-5 rounded-[0.9rem] border border-[#E05353]/40 bg-[#2D1818] px-5 py-4 text-[0.78rem] text-[#F4B4B4]">
+          <div className="mb-[0.875rem] rounded-[0.75rem] border border-[#E05353]/40 bg-[#2D1818] px-[1rem] py-[0.75rem] text-[0.8125rem] text-[#F4B4B4]">
             {error}
           </div>
         )}
 
         {loading && entries.length === 0 ? (
-          <div className="flex h-[15rem] flex-col items-center justify-center gap-3 text-[#9E9B93]">
-            <Loader2 className="h-[2rem] w-[2rem] animate-spin text-[#D4AF37]" />
-            <span className="text-[0.82rem]">Loading playlist…</span>
+          <div className="flex h-[15rem] flex-col items-center justify-center text-[#9E9B93]">
+            <Loader2 className="h-[2.25rem] w-[2.25rem] animate-spin text-[#D4AF37]" />
+            <span className="mt-[0.75rem] text-[0.875rem]">Loading playlist…</span>
           </div>
         ) : activeGroup === null ? (
           <VirtualGrid
             items={visibleGroupItems}
-            rowHeightRem={4.6}
-            gapRem={0.85}
+            rowHeightRem={3.75}
+            gapRem={0.625}
             scrollContainerRef={scrollRef}
-            getColumns={(w) => (w >= 980 ? 3 : w >= 620 ? 2 : 1)}
+            getColumns={(_px, dp) => ((dp ?? 738) >= 520 ? 2 : 1)}
             getItemKey={(g) => g.key}
             getFocusKey={(g) => `m3ugrp:${g.key}`}
             initialFocusKey={recallFocus(`m3u:${playlist.id}:groups`)}
@@ -322,16 +317,16 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
             )}
           />
         ) : visibleEntries.length === 0 ? (
-          <div className="flex h-[14rem] flex-col items-center justify-center rounded-[1rem] border border-[#2B2823] bg-[#1C1A17] text-center">
-            <p className="text-[0.95rem] font-semibold text-[#F4F1EA]">No channels found</p>
+          <div className="flex h-[14rem] flex-col items-center justify-center text-center">
+            <p className="font-display text-[1rem] font-bold text-[#F4F1EA]">No channels here</p>
           </div>
         ) : (
           <VirtualGrid
             items={visibleEntries}
-            rowHeightRem={11.75}
-            gapRem={0.95}
+            rowHeightRem={4.25}
+            gapRem={0.5}
             scrollContainerRef={scrollRef}
-            getColumns={(w) => (w >= 980 ? 4 : w >= 700 ? 3 : 2)}
+            getColumns={(_px, dp) => ((dp ?? 738) >= 680 ? 3 : (dp ?? 738) >= 400 ? 2 : 1)}
             getItemKey={(entry) => entry.id}
             getFocusKey={(entry) => `m3uitem:${entry.id}`}
             initialFocusKey={recallFocus(`m3u:${playlist.id}:items:${activeGroup}`)}
@@ -340,7 +335,6 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
               return (
                 <M3uChannelCard
                   item={item}
-                  imgUrl={getProxiedImageUrl(item.logoUrl)}
                   isFav={favItemIds.has(item.id)}
                   focusKey={`m3uitem:${item.id}`}
                   isDefault={idx === 0}
