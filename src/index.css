@@ -78,6 +78,17 @@ body,
   -webkit-font-smoothing: antialiased;
 }
 
+/* Native 10-foot TV UI scaling on 1920x1080 LG webOS TVs & large screens */
+html.zen-tv-scale {
+  font-size: 22px;
+}
+
+@media (min-width: 1600px) {
+  html {
+    font-size: 22px;
+  }
+}
+
 .font-display {
   font-family: "Unbounded", "Plus Jakarta Sans", sans-serif;
 }
@@ -86,21 +97,15 @@ body,
   font-family: "Cairo", "Plus Jakarta Sans", sans-serif;
 }
 
-/* Smooth LG webOS D-pad Focus System (1:1 ZenTV drawables, Chromium 68 compositor-friendly) */
+/* Smooth LG webOS D-pad Focus System (Chromium 68 VRAM-safe: NO per-card will-change layers) */
 [data-focusable="true"] {
   outline: none;
-  transition:
-    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1),
-    color 150ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform;
+  transition: transform 110ms ease-out;
 }
 
 [data-focusable="true"][data-focused="true"] {
   border-color: #ECC856 !important;
-  box-shadow: 0 0 0 2px #ECC856, 0 10px 26px rgba(0, 0, 0, 0.55), 0 0 20px rgba(212, 175, 55, 0.22);
+  box-shadow: 0 0 0 2px #ECC856, 0 8px 20px rgba(0, 0, 0, 0.52);
   transform: scale(1.022);
   z-index: 20;
 }
@@ -238,11 +243,11 @@ textarea[data-focusable="true"]:focus {
   display: none;
 }
 
-/* ZenMotion compositor-only animations (Chromium 68 friendly) */
+/* ZenMotion compositor-only animations (Chromium 68 friendly, never starts invisible at opacity:0) */
 @keyframes zenFadeIn {
   from {
-    opacity: 0;
-    transform: translateY(8px);
+    opacity: 1;
+    transform: translateY(6px);
   }
   to {
     opacity: 1;

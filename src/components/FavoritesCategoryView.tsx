@@ -13,6 +13,7 @@ import { resolveFavoriteColorPreset } from '../lib/favoritePalette';
 import { filterAndRank } from '../lib/searchMatcher';
 import { useLongPress } from '../hooks/useLongPress';
 import { MediaImage } from './MediaImage';
+import { VirtualGrid } from './VirtualGrid';
 
 interface FavoritesCategoryViewProps {
   favCategory: FavoriteCategory;
@@ -38,7 +39,7 @@ const FavCatChannelCard: React.FC<{
   isDefault: boolean;
   onOpen: () => void;
   onLongPress: () => void;
-}> = ({ item, imgUrl, isFav, focusKey, isDefault, onOpen, onLongPress }) => {
+}> = React.memo(({ item, imgUrl, isFav, focusKey, isDefault, onOpen, onLongPress }) => {
   const handlers = useLongPress(onOpen, onLongPress);
   return (
     <button
@@ -48,17 +49,17 @@ const FavCatChannelCard: React.FC<{
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
       {...handlers}
-      className={`relative flex flex-col rounded-[20px] border p-3.5 text-left ${
+      className={`relative flex h-[12.25rem] w-full flex-col rounded-[20px] border p-3.5 text-left ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
-      <div className="mb-3 flex h-24 w-full items-center justify-center overflow-hidden rounded-2xl bg-[#141311] p-3">
+      <div className="mb-2.5 flex h-24 w-full shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-[#141311] p-3">
         <MediaImage src={imgUrl} alt={item.name} mediaType="itv" fit="contain" />
       </div>
       <div className="font-arabic line-clamp-2 min-h-[2.4rem] text-center text-sm font-bold leading-snug text-[#F4F1EA]">
         {item.name}
       </div>
-      <div className="mt-1 text-center text-[11px] tabular-nums text-[#7A7872]">
+      <div className="mt-auto pt-1 text-center text-[11px] tabular-nums text-[#7A7872]">
         {item.number ? `CH ${item.number}` : 'Live TV'}
       </div>
       {isFav && (
@@ -71,7 +72,7 @@ const FavCatChannelCard: React.FC<{
       )}
     </button>
   );
-};
+});
 
 const FavCatPosterCard: React.FC<{
   item: StalkerMediaItem;
@@ -82,7 +83,7 @@ const FavCatPosterCard: React.FC<{
   isDefault: boolean;
   onOpen: () => void;
   onLongPress: () => void;
-}> = ({ item, mediaType, imgUrl, isFav, focusKey, isDefault, onOpen, onLongPress }) => {
+}> = React.memo(({ item, mediaType, imgUrl, isFav, focusKey, isDefault, onOpen, onLongPress }) => {
   const handlers = useLongPress(onOpen, onLongPress);
   return (
     <button
@@ -92,19 +93,19 @@ const FavCatPosterCard: React.FC<{
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
       {...handlers}
-      className={`relative flex flex-col rounded-[20px] border p-2.5 text-center ${
+      className={`relative flex h-[17.25rem] w-full flex-col rounded-[20px] border p-2.5 text-center ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
-      <div className="flex h-48 w-full items-center justify-center overflow-hidden rounded-2xl bg-[#141311] p-1.5">
+      <div className="flex h-48 w-full shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-[#141311] p-1.5">
         <MediaImage src={imgUrl} alt={item.name} mediaType={mediaType} fit="contain" />
       </div>
-      <div className="mt-2.5 flex flex-1 flex-col justify-between px-1 pb-1">
-        <div className="font-arabic line-clamp-2 min-h-[2.4rem] text-[13px] font-bold leading-snug text-[#F4F1EA]">
+      <div className="mt-2 flex flex-1 flex-col justify-between px-1 pb-0.5">
+        <div className="font-arabic line-clamp-2 min-h-[2.3rem] text-[13px] font-bold leading-snug text-[#F4F1EA]">
           {item.name}
         </div>
         {(item.year || item.rating) && (
-          <div className="mt-1 flex items-center justify-center gap-1.5 text-[11px] tabular-nums text-[#9E9B93]">
+          <div className="mt-0.5 flex items-center justify-center gap-1.5 text-[11px] tabular-nums text-[#9E9B93]">
             {item.year && <span>{item.year}</span>}
             {item.year && item.rating && <span aria-hidden="true">·</span>}
             {item.rating && <span className="text-[#D4AF37]">{item.rating}</span>}
@@ -121,7 +122,7 @@ const FavCatPosterCard: React.FC<{
       )}
     </button>
   );
-};
+});
 
 export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
   favCategory,
@@ -143,6 +144,7 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
   const [activeSeason, setActiveSeason] = useState<StalkerMediaItem | null>(null);
 
   const reqIdRef = useRef(0);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const scopeKey = `favcat-view:${favCategory.id}:${activeShow?.id || ''}:${activeSeason?.id || ''}`;
 
   const isFavoriteItem = useCallback(
@@ -401,7 +403,7 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
         </button>
       </div>
 
-      <div className="zen-scroll flex-1 px-8 py-6">
+      <div ref={scrollRef} className="zen-scroll flex-1 px-8 py-6">
         {error && (
           <div className="mb-6 rounded-2xl border border-[#E05353]/40 bg-[#2D1818] px-5 py-4 text-sm text-[#F4B4B4]">
             {error}
@@ -418,10 +420,17 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
             <p className="text-base font-semibold text-[#F4F1EA]">No results</p>
           </div>
         ) : favCategory.mediaType === 'itv' ? (
-          <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-            {visibleItems.map((item, idx) => (
+          <VirtualGrid
+            items={visibleItems}
+            rowHeightRem={12.25}
+            gapRem={1}
+            scrollContainerRef={scrollRef}
+            getColumns={(w) => (w >= 1200 ? 5 : w >= 900 ? 4 : w >= 640 ? 3 : 2)}
+            getItemKey={(item) => `${item.id}_${item.cmd}`}
+            getFocusKey={(item) => `favcat-item:${item.id}:${item.seriesNumber || 0}`}
+            initialFocusKey={recallFocus(scopeKey)}
+            renderItem={(item, idx) => (
               <FavCatChannelCard
-                key={`${item.id}_${item.cmd}`}
                 item={item}
                 imgUrl={getProxiedImageUrl(item.logoUrl, portal)}
                 isFav={isFavoriteItem(item)}
@@ -430,8 +439,8 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
                 onOpen={() => handleActivate(item, visibleItems)}
                 onLongPress={() => onToggleFavorite(portal, item)}
               />
-            ))}
-          </div>
+            )}
+          />
         ) : activeShow && (activeSeason || activeShow.seriesNumbers?.length) ? (
           <div className="space-y-2.5">
             {visibleItems.map((item, idx) => (
@@ -459,10 +468,17 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-            {visibleItems.map((item, idx) => (
+          <VirtualGrid
+            items={visibleItems}
+            rowHeightRem={17.25}
+            gapRem={1}
+            scrollContainerRef={scrollRef}
+            getColumns={(w) => (w >= 1260 ? 6 : w >= 980 ? 5 : w >= 740 ? 4 : w >= 500 ? 3 : 2)}
+            getItemKey={(item) => `${item.id}_${item.cmd}`}
+            getFocusKey={(item) => `favcat-item:${item.id}:${item.seriesNumber || 0}`}
+            initialFocusKey={recallFocus(scopeKey)}
+            renderItem={(item, idx) => (
               <FavCatPosterCard
-                key={`${item.id}_${item.cmd}`}
                 item={item}
                 mediaType={favCategory.mediaType}
                 imgUrl={getProxiedImageUrl(item.logoUrl, portal)}
@@ -472,8 +488,8 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
                 onOpen={() => handleActivate(item, visibleItems)}
                 onLongPress={() => onToggleFavorite(portal, item)}
               />
-            ))}
-          </div>
+            )}
+          />
         )}
 
         {hasMore && !activeShow && (

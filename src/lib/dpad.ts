@@ -21,6 +21,7 @@ export const WEBOS_KEYCODES = {
 let currentFocusedEl: HTMLElement | null = null;
 let pendingObserver: MutationObserver | null = null;
 let pendingTimer: number | null = null;
+let pendingRaf: number | null = null;
 
 // Per-scope focus key memory so returning via Back ALWAYS lands on the exact card you entered from
 const focusMemory = new Map<string, string>();
@@ -43,16 +44,22 @@ export function getCurrentFocusedEl(): HTMLElement | null {
   return currentFocusedEl && currentFocusedEl.isConnected ? currentFocusedEl : null;
 }
 
-function isVisible(el: HTMLElement): boolean {
-  if (!el.isConnected) return false;
-  if (el.getAttribute('aria-hidden') === 'true') return false;
-  if ((el as HTMLButtonElement).disabled) return false;
-  const style = window.getComputedStyle(el);
-  if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
-    return false;
-  }
+function isVisibleWithRect(el: HTMLElement): DOMRect | null {
+  if (!el.isConnected) return null;
+  if (el.getAttribute('aria-hidden') === 'true') return null;
+  if ((el as HTMLButtonElement).disabled) return null;
+  // Cheap box check first avoids forcing getComputedStyle on hidden nodes
   const rect = el.getBoundingClientRect();
-  return rect.width > 0 && rect.height > 0;
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  const style = window.getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+    return null;
+  }
+  return rect;
+}
+
+function isVisible(el: HTMLElement): boolean {
+  return isVisibleWithRect(el) !== null;
 }
 
 function isSidebarInput(el: HTMLElement): boolean {
@@ -60,18 +67,21 @@ function isSidebarInput(el: HTMLElement): boolean {
 }
 
 function getActiveScopeRoot(): ParentNode {
-  const modals = Array.from(document.querySelectorAll<HTMLElement>('[data-focus-scope="modal"]')).filter(
-    isVisible
-  );
-  if (modals.length > 0) {
-    return modals[modals.length - 1];
+  const modals = document.querySelectorAll<HTMLElement>('[data-focus-scope="modal"]');
+  for (let i = modals.length - 1; i >= 0; i--) {
+    if (isVisible(modals[i])) return modals[i];
   }
   return document;
 }
 
 export function getFocusableElements(scope?: ParentNode): HTMLElement[] {
   const root = scope || getActiveScopeRoot();
-  return Array.from(root.querySelectorAll<HTMLElement>('[data-focusable="true"]')).filter(isVisible);
+  const list = root.querySelectorAll<HTMLElement>('[data-focusable="true"]');
+  const out: HTMLElement[] = [];
+  for (let i = 0; i < list.length; i++) {
+    if (isVisible(list[i])) out.push(list[i]);
+  }
+  return out;
 }
 
 export function cancelPendingFocus(): void {
@@ -82,6 +92,10 @@ export function cancelPendingFocus(): void {
   if (pendingTimer !== null) {
     window.clearTimeout(pendingTimer);
     pendingTimer = null;
+  }
+  if (pendingRaf !== null) {
+    window.cancelAnimationFrame(pendingRaf);
+    pendingRaf = null;
   }
 }
 
@@ -234,16 +248,18 @@ export function waitAndFocus(options: {
   if (tryResolve()) return;
 
   pendingObserver = new MutationObserver(() => {
-    if (tryResolve()) {
-      cancelPendingFocus();
-    }
+    if (pendingRaf !== null) return;
+    pendingRaf = window.requestAnimationFrame(() => {
+      pendingRaf = null;
+      if (tryResolve()) {
+        cancelPendingFocus();
+      }
+    });
   });
 
   pendingObserver.observe(document.body, {
     childList: true,
     subtree: true,
-    attributes: true,
-    attributeFilter: ['data-focus-key', 'data-focus-default', 'disabled'],
   });
 
   pendingTimer = window.setTimeout(() => {
@@ -268,33 +284,53 @@ function centerOf(rect: DOMRect) {
 export function moveSpatialFocus(direction: DpadDirection): boolean {
   cancelPendingFocus();
   const scope = getActiveScopeRoot();
-  const candidates = getFocusableElements(scope);
+  const rawNodes = scope.querySelectorAll<HTMLElement>('[data-focusable="true"]');
+  if (rawNodes.length === 0) return false;
+
+  const candidates: Array<{ el: HTMLElement; rect: DOMRect }> = [];
+  for (let i = 0; i < rawNodes.length; i++) {
+    const el = rawNodes[i];
+    const rect = isVisibleWithRect(el);
+    if (rect) candidates.push({ el, rect });
+  }
   if (candidates.length === 0) return false;
 
-  const active =
-    (document.activeElement instanceof HTMLElement &&
-      document.activeElement.getAttribute('data-focusable') === 'true' &&
-      isVisible(document.activeElement) &&
-      document.activeElement) ||
-    (currentFocusedEl && isVisible(currentFocusedEl) && scope.contains(currentFocusedEl)
-      ? currentFocusedEl
-      : null);
+  let activeEntry: { el: HTMLElement; rect: DOMRect } | null = null;
+  const docActive = document.activeElement;
+  if (docActive instanceof HTMLElement && docActive.getAttribute('data-focusable') === 'true') {
+    for (let i = 0; i < candidates.length; i++) {
+      if (candidates[i].el === docActive) {
+        activeEntry = candidates[i];
+        break;
+      }
+    }
+  }
+  if (!activeEntry && currentFocusedEl) {
+    for (let i = 0; i < candidates.length; i++) {
+      if (candidates[i].el === currentFocusedEl) {
+        activeEntry = candidates[i];
+        break;
+      }
+    }
+  }
 
-  if (!active) {
-    const fallback = findBestDefaultTarget(scope) || candidates[0];
+  if (!activeEntry) {
+    const fallback = findBestDefaultTarget(scope) || candidates[0].el;
     setSpatialFocus(fallback);
     return true;
   }
 
-  const from = active.getBoundingClientRect();
+  const active = activeEntry.el;
+  const from = activeEntry.rect;
   const fc = centerOf(from);
 
   let best: HTMLElement | null = null;
   let bestScore = Infinity;
 
-  for (const el of candidates) {
+  for (let i = 0; i < candidates.length; i++) {
+    const el = candidates[i].el;
     if (el === active) continue;
-    const to = el.getBoundingClientRect();
+    const to = candidates[i].rect;
     const tc = centerOf(to);
 
     const dx = tc.x - fc.x;

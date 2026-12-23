@@ -460,19 +460,21 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     };
   }, [isLive, progressKey]);
 
-  // Enter fullscreen safely on mount (Chromium 68 / webOS 5 compatible); exit on unmount
+  // Enter fullscreen safely on mount (skip on LG webOS TV which is already fullscreen)
   useEffect(() => {
     const el = containerRef.current;
     let enteredFs = false;
     let disposed = false;
 
-    void requestFullscreenSafe(el).then((didEnter) => {
-      if (disposed) {
-        if (didEnter) void exitFullscreenSafe();
-        return;
-      }
-      enteredFs = didEnter || Boolean(getFullscreenElement());
-    });
+    if (!isWebOsRuntime()) {
+      void requestFullscreenSafe(el).then((didEnter) => {
+        if (disposed) {
+          if (didEnter) void exitFullscreenSafe();
+          return;
+        }
+        enteredFs = didEnter || Boolean(getFullscreenElement());
+      });
+    }
 
     return () => {
       disposed = true;

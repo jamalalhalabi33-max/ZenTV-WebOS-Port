@@ -84,8 +84,8 @@ const NAV_ITEMS: Array<{
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
-const NAV_ITEM_HEIGHT = 48;
-const NAV_ITEM_GAP = 8;
+const NAV_ITEM_HEIGHT_REM = 3;
+const NAV_ITEM_GAP_REM = 0.5;
 
 interface HomeSourceCardProps {
   id: string;
@@ -285,8 +285,21 @@ export default function App() {
   // Honor user's configured Start screen on boot (default: home)
   const [activeTab, setActiveTab] = useState<NavTab>(() => loadSettings().starterTab || 'home');
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [navFocusedId, setNavFocusedId] = useState<NavTab | null>(null);
   const [navNudgeKey, setNavNudgeKey] = useState(0);
+
+  useEffect(() => {
+    const trimmed = searchQuery;
+    if (!trimmed) {
+      setDebouncedSearchQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchQuery(trimmed);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
 
   // Active source browsing state
   const [activePortalId, setActivePortalId] = useState<string | null>(null);
@@ -364,8 +377,12 @@ export default function App() {
   );
 
   useEffect(() => {
-    void ensureWebOsProxyService();
     waitAndFocus({ selector: 'main [data-focus-default="true"]', timeoutMs: 800 });
+    // Delay local proxy service handshake slightly so first frame paints & input stays instant on cold TV boot
+    const bootTimer = window.setTimeout(() => {
+      void ensureWebOsProxyService();
+    }, 120);
+    return () => window.clearTimeout(bootTimer);
   }, []);
 
   const handleSettingsChange = useCallback((next: AppSettings) => {
@@ -710,35 +727,35 @@ export default function App() {
     };
   }, [playback, anyAppModalOpen, activePortal, activePlaylist, activeTab, activeFavCategory, activeFavCatPortal]);
 
-  // Rank sources and favorites with ZenTV SearchMatcher
+  // Rank sources and favorites with ZenTV SearchMatcher (debounced for zero frame drops)
   const filteredPortals = useMemo(
-    () => filterAndRank(portals, searchQuery, (p) => `${p.name} ${p.portalUrl} ${p.macAddress}`),
-    [portals, searchQuery]
+    () => filterAndRank(portals, debouncedSearchQuery, (p) => `${p.name} ${p.portalUrl} ${p.macAddress}`),
+    [portals, debouncedSearchQuery]
   );
 
   const filteredPlaylists = useMemo(
-    () => filterAndRank(playlists, searchQuery, (p) => `${p.name} ${p.url}`),
-    [playlists, searchQuery]
+    () => filterAndRank(playlists, debouncedSearchQuery, (p) => `${p.name} ${p.url}`),
+    [playlists, debouncedSearchQuery]
   );
 
   const filteredFavorites = useMemo(
     () =>
       filterAndRank(
         favorites,
-        searchQuery,
+        debouncedSearchQuery,
         (f) => `${f.customName || f.item.name} ${f.portalName}`
       ),
-    [favorites, searchQuery]
+    [favorites, debouncedSearchQuery]
   );
 
   const filteredFavCats = useMemo(
-    () => filterAndRank(favoriteCategories, searchQuery, (c) => `${c.title} ${c.portalName}`),
-    [favoriteCategories, searchQuery]
+    () => filterAndRank(favoriteCategories, debouncedSearchQuery, (c) => `${c.title} ${c.portalName}`),
+    [favoriteCategories, debouncedSearchQuery]
   );
 
   const activeNavIdx = NAV_ITEMS.findIndex((n) => n.id === activeTab);
   const pillVisible = !activePortal && !activePlaylist && activeNavIdx >= 0;
-  const pillY = activeNavIdx * (NAV_ITEM_HEIGHT + NAV_ITEM_GAP);
+  const pillYRem = activeNavIdx * (NAV_ITEM_HEIGHT_REM + NAV_ITEM_GAP_REM);
   const activeNavIsFocused = navFocusedId === activeTab;
 
   const makeVirtualPlaylistPortal = (pl: M3uPlaylist): StalkerPortal => ({
@@ -788,8 +805,8 @@ export default function App() {
               activeNavIsFocused ? 'zen-nav-pill-focused' : ''
             }`}
             style={{
-              height: `${NAV_ITEM_HEIGHT}px`,
-              transform: `translateY(${pillY}px)`,
+              height: `${NAV_ITEM_HEIGHT_REM}rem`,
+              transform: `translateY(${pillYRem}rem)`,
               opacity: pillVisible ? 1 : 0,
             }}
           />
@@ -817,8 +834,8 @@ export default function App() {
                   waitAndFocus({ selector: 'main [data-focus-default="true"]', timeoutMs: 800 });
                 }}
                 style={{
-                  height: `${NAV_ITEM_HEIGHT}px`,
-                  marginTop: idx === 0 ? 0 : `${NAV_ITEM_GAP}px`,
+                  height: `${NAV_ITEM_HEIGHT_REM}rem`,
+                  marginTop: idx === 0 ? 0 : `${NAV_ITEM_GAP_REM}rem`,
                 }}
                 className={`relative z-10 flex w-full items-center gap-3.5 whitespace-nowrap rounded-[11px] border border-transparent px-4 text-left text-[15px] font-semibold ${
                   active ? 'text-[#F4F1EA]' : 'text-[#9E9B93] hover:text-[#F4F1EA]'
@@ -846,7 +863,7 @@ export default function App() {
           <PortalBrowserView
             portal={activePortal}
             section={activeSection}
-            searchQuery={searchQuery}
+            searchQuery={debouncedSearchQuery}
             favorites={favorites}
             favoriteCategories={favoriteCategories}
             onSelectSection={setActiveSection}
@@ -873,7 +890,7 @@ export default function App() {
         ) : activePlaylist ? (
           <PlaylistBrowserView
             playlist={activePlaylist}
-            searchQuery={searchQuery}
+            searchQuery={debouncedSearchQuery}
             favorites={favorites}
             onUpdatePlaylistCount={handleUpdatePlaylistCount}
             onPlayItem={(item, listContext) =>
@@ -927,7 +944,7 @@ export default function App() {
           <FavoritesCategoryView
             favCategory={activeFavCategory}
             portal={activeFavCatPortal}
-            searchQuery={searchQuery}
+            searchQuery={debouncedSearchQuery}
             favorites={favorites}
             onUpdatePortal={handleSavePortal}
             onPlayItem={(item, playlist) => {

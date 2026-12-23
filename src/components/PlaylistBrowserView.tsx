@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Folder, Loader2, RefreshCw, Star, Tv } from 'lucide-react';
 import type { M3uPlaylist, StalkerFavorite, StalkerMediaItem } from '../types';
 import { fetchM3uPlaylistText, getProxiedImageUrl } from '../lib/api';
@@ -7,6 +7,7 @@ import { parseM3uPlaylist, type M3uEntry } from '../lib/m3uParser';
 import { filterAndRank } from '../lib/searchMatcher';
 import { useLongPress } from '../hooks/useLongPress';
 import { MediaImage } from './MediaImage';
+import { VirtualGrid } from './VirtualGrid';
 
 interface PlaylistBrowserViewProps {
   playlist: M3uPlaylist;
@@ -41,7 +42,7 @@ const GroupCard: React.FC<{
   focusKey: string;
   isDefault: boolean;
   onOpen: () => void;
-}> = ({ title, count, isAll, focusKey, isDefault, onOpen }) => (
+}> = React.memo(({ title, count, isAll, focusKey, isDefault, onOpen }) => (
   <button
     type="button"
     data-focusable="true"
@@ -49,7 +50,7 @@ const GroupCard: React.FC<{
     data-focus-default={isDefault ? 'true' : undefined}
     data-card-variant={isAll ? 'gold' : undefined}
     onClick={onOpen}
-    className={`flex min-h-[72px] w-full items-center gap-3.5 rounded-[18px] border px-4 py-3.5 text-left ${
+    className={`flex h-[4.75rem] w-full items-center gap-3.5 rounded-[18px] border px-4 py-3 text-left ${
       isAll ? 'zen-cat-all' : 'border-[#2C2C2C] bg-[#1E1E1E]'
     }`}
   >
@@ -73,11 +74,11 @@ const GroupCard: React.FC<{
           isAll ? 'text-[#F4E3AE]' : 'text-[#9E9B93]'
         }`}
       >
-        {count} channels
+        {count.toLocaleString()} channels
       </div>
     </div>
   </button>
-);
+));
 
 const M3uChannelCard: React.FC<{
   item: StalkerMediaItem;
@@ -87,7 +88,7 @@ const M3uChannelCard: React.FC<{
   isDefault: boolean;
   onOpen: () => void;
   onLongPress: () => void;
-}> = ({ item, imgUrl, isFav, focusKey, isDefault, onOpen, onLongPress }) => {
+}> = React.memo(({ item, imgUrl, isFav, focusKey, isDefault, onOpen, onLongPress }) => {
   const handlers = useLongPress(onOpen, onLongPress);
   return (
     <button
@@ -97,17 +98,17 @@ const M3uChannelCard: React.FC<{
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
       {...handlers}
-      className={`relative flex flex-col rounded-[20px] border p-3.5 text-left ${
+      className={`relative flex h-[12.25rem] w-full flex-col rounded-[20px] border p-3.5 text-left ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
-      <div className="mb-3 flex h-24 w-full items-center justify-center overflow-hidden rounded-2xl bg-[#141311] p-3">
+      <div className="mb-2.5 flex h-24 w-full shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-[#141311] p-3">
         <MediaImage src={imgUrl} alt={item.name} mediaType="itv" fit="contain" />
       </div>
       <div className="font-arabic line-clamp-2 min-h-[2.4rem] text-center text-sm font-bold leading-snug text-[#F4F1EA]">
         {item.name}
       </div>
-      <div className="mt-1 truncate text-center text-[11px] text-[#7A7872]">
+      <div className="mt-auto truncate pt-1 text-center text-[11px] text-[#7A7872]">
         {item.categoryId || 'Live TV'}
       </div>
       {isFav && (
@@ -120,7 +121,7 @@ const M3uChannelCard: React.FC<{
       )}
     </button>
   );
-};
+});
 
 export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
   playlist,
@@ -136,6 +137,7 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
   const [activeGroup, setActiveGroup] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const loadPlaylist = useCallback(
     async (force = false) => {
@@ -212,19 +214,27 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
     return map;
   }, [entries]);
 
-  const visibleGroups = useMemo(
-    () => filterAndRank(groups, searchQuery, (g) => g),
-    [groups, searchQuery]
-  );
+  const visibleGroupItems = useMemo(() => {
+    const filtered = filterAndRank(groups, searchQuery, (g) => g);
+    const out: Array<{ key: string; title: string; count: number; isAll: boolean }> = [];
+    if (entries.length > 0 && !searchQuery.trim()) {
+      out.push({ key: '*', title: 'All Channels', count: entries.length, isAll: true });
+    }
+    for (let i = 0; i < filtered.length; i++) {
+      const grp = filtered[i];
+      out.push({ key: grp, title: grp, count: groupCounts.get(grp) || 0, isAll: false });
+    }
+    return out;
+  }, [groups, groupCounts, entries.length, searchQuery]);
 
-  const visibleChannels = useMemo(() => {
+  // Filter raw M3uEntry objects FIRST (avoids allocating 100k StalkerMediaItem wrappers on every search!)
+  const visibleEntries = useMemo(() => {
     const base =
       activeGroup && activeGroup !== '*'
         ? entries.filter((e) => e.groupTitle === activeGroup)
         : entries;
-    const mapped = base.map((e) => entryToMediaItem(playlist.id, e));
-    return filterAndRank(mapped, searchQuery, (it) => `${it.name} ${it.categoryId || ''}`);
-  }, [entries, activeGroup, playlist.id, searchQuery]);
+    return filterAndRank(base, searchQuery, (e) => e.name);
+  }, [entries, activeGroup, searchQuery]);
 
   const heading = activeGroup === null ? playlist.name : activeGroup === '*' ? 'All Channels' : activeGroup;
 
@@ -250,7 +260,7 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
               <span>M3U Playlist</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">
-                {activeGroup === null ? `${groups.length} groups` : `${visibleChannels.length} channels`}
+                {activeGroup === null ? `${groups.length.toLocaleString()} groups` : `${visibleEntries.length.toLocaleString()} channels`}
               </span>
             </div>
           </div>
@@ -268,7 +278,7 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
         </button>
       </div>
 
-      <div className="zen-scroll flex-1 px-8 py-6">
+      <div ref={scrollRef} className="zen-scroll flex-1 px-8 py-6">
         {error && (
           <div className="mb-6 rounded-2xl border border-[#E05353]/40 bg-[#2D1818] px-5 py-4 text-sm text-[#F4B4B4]">
             {error}
@@ -281,56 +291,62 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
             <span className="text-sm">Loading playlist…</span>
           </div>
         ) : activeGroup === null ? (
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {entries.length > 0 && (
+          <VirtualGrid
+            items={visibleGroupItems}
+            rowHeightRem={4.75}
+            gapRem={0.875}
+            scrollContainerRef={scrollRef}
+            getColumns={(w) => (w >= 1150 ? 4 : w >= 800 ? 3 : w >= 520 ? 2 : 1)}
+            getItemKey={(g) => g.key}
+            getFocusKey={(g) => `m3ugrp:${g.key}`}
+            initialFocusKey={recallFocus(`m3u:${playlist.id}:groups`)}
+            renderItem={(g, idx) => (
               <GroupCard
-                title="All Channels"
-                count={entries.length}
-                isAll
-                focusKey="m3ugrp:*"
-                isDefault
+                title={g.title}
+                count={g.count}
+                isAll={g.isAll}
+                focusKey={`m3ugrp:${g.key}`}
+                isDefault={idx === 0}
                 onOpen={() => {
-                  rememberFocus(`m3u:${playlist.id}:groups`, 'm3ugrp:*');
-                  setActiveGroup('*');
+                  rememberFocus(`m3u:${playlist.id}:groups`, `m3ugrp:${g.key}`);
+                  setActiveGroup(g.key);
                   waitAndFocus({ selector: 'main [data-focus-default="true"]' });
                 }}
               />
             )}
-            {visibleGroups.map((grp) => (
-              <GroupCard
-                key={grp}
-                title={grp}
-                count={groupCounts.get(grp) || 0}
-                isAll={false}
-                focusKey={`m3ugrp:${grp}`}
-                isDefault={false}
-                onOpen={() => {
-                  rememberFocus(`m3u:${playlist.id}:groups`, `m3ugrp:${grp}`);
-                  setActiveGroup(grp);
-                  waitAndFocus({ selector: 'main [data-focus-default="true"]' });
-                }}
-              />
-            ))}
-          </div>
-        ) : visibleChannels.length === 0 ? (
+          />
+        ) : visibleEntries.length === 0 ? (
           <div className="flex h-56 flex-col items-center justify-center rounded-2xl border border-[#2B2823] bg-[#1C1A17] text-center">
             <p className="text-base font-semibold text-[#F4F1EA]">No channels found</p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-            {visibleChannels.slice(0, 400).map((item, idx) => (
-              <M3uChannelCard
-                key={item.id}
-                item={item}
-                imgUrl={getProxiedImageUrl(item.logoUrl)}
-                isFav={isFavItem(item)}
-                focusKey={`m3uitem:${item.id}`}
-                isDefault={idx === 0}
-                onOpen={() => onPlayItem(item, visibleChannels)}
-                onLongPress={() => onToggleFavorite(item)}
-              />
-            ))}
-          </div>
+          <VirtualGrid
+            items={visibleEntries}
+            rowHeightRem={12.25}
+            gapRem={1}
+            scrollContainerRef={scrollRef}
+            getColumns={(w) => (w >= 1200 ? 5 : w >= 900 ? 4 : w >= 640 ? 3 : 2)}
+            getItemKey={(entry) => entry.id}
+            renderItem={(entry, idx) => {
+              const item = entryToMediaItem(playlist.id, entry);
+              return (
+                <M3uChannelCard
+                  item={item}
+                  imgUrl={getProxiedImageUrl(item.logoUrl)}
+                  isFav={isFavItem(item)}
+                  focusKey={`m3uitem:${item.id}`}
+                  isDefault={idx === 0}
+                  onOpen={() =>
+                    onPlayItem(
+                      item,
+                      visibleEntries.slice(Math.max(0, idx - 50), idx + 150).map((e) => entryToMediaItem(playlist.id, e))
+                    )
+                  }
+                  onLongPress={() => onToggleFavorite(item)}
+                />
+              );
+            }}
+          />
         )}
       </div>
     </div>

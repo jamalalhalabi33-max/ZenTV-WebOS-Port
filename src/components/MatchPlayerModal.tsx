@@ -292,6 +292,7 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
   }, [activeServer, mirrorIdx, activeEngine, useEmbedOnly, attemptSeq, destroyPlayback]);
 
   useEffect(() => {
+    if (isWebOsRuntime()) return;
     const el = containerRef.current;
     let enteredFs = false;
     let disposed = false;
@@ -315,11 +316,6 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const video = videoRef.current;
-      if (video && video.muted && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        video.muted = false;
-        setIsMuted(false);
-      }
       if (isBackEvent(e)) {
         e.preventDefault();
         e.stopPropagation();
@@ -329,6 +325,14 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
         }
         onClose();
         return;
+      }
+      if (useEmbedOnly) {
+        return;
+      }
+      const video = videoRef.current;
+      if (video && video.muted && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        video.muted = false;
+        setIsMuted(false);
       }
       scheduleHideControls();
       if (e.keyCode === WEBOS_KEYCODES.PLAY || e.keyCode === WEBOS_KEYCODES.PAUSE || e.key === ' ') {
@@ -342,7 +346,7 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [scheduleHideControls, serverMenuOpen, onClose]);
+  }, [scheduleHideControls, serverMenuOpen, onClose, useEmbedOnly]);
 
   useEffect(() => {
     if (controlsVisible) {
@@ -377,6 +381,28 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
   const title =
     match.homeName && match.awayName ? `${match.homeName} vs ${match.awayName}` : 'Live Match';
 
+  // Embed-only matches: ZERO overlay menus, ZERO back button, ZERO click interceptors.
+  // User controls the embedded player's own UI directly and exits with the remote Back key.
+  if (useEmbedOnly && safeEmbedUrl) {
+    return (
+      <div
+        ref={containerRef}
+        data-focus-scope="modal"
+        className="fixed inset-0 z-50 h-screen w-screen overflow-hidden bg-black"
+      >
+        <iframe
+          src={safeEmbedUrl}
+          title={title}
+          sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
+          allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+          allowFullScreen
+          referrerPolicy="strict-origin-when-cross-origin"
+          className="fixed inset-0 h-screen w-screen border-0 bg-black"
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       ref={containerRef}
@@ -392,35 +418,7 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
         scheduleHideControls();
       }}
     >
-      {useEmbedOnly && safeEmbedUrl ? (
-        <>
-          <iframe
-            src={safeEmbedUrl}
-            title={title}
-            sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
-            allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
-            allowFullScreen
-            referrerPolicy="strict-origin-when-cross-origin"
-            className="fixed inset-0 h-screen w-screen border-0 bg-black"
-          />
-          {!controlsVisible && (
-            <button
-              type="button"
-              aria-label="Show player controls"
-              onClick={(e) => {
-                e.stopPropagation();
-                scheduleHideControls();
-              }}
-              onTouchStart={(e) => {
-                e.stopPropagation();
-                scheduleHideControls();
-              }}
-              className="fixed inset-0 z-10 h-screen w-screen cursor-pointer bg-transparent focus:outline-none"
-            />
-          )}
-        </>
-      ) : (
-        <video
+      <video
           ref={videoRef}
           playsInline
           autoPlay
@@ -446,9 +444,8 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
             }
           }}
         />
-      )}
 
-      {(loading || buffering) && !error && !useEmbedOnly && (
+      {(loading || buffering) && !error && (
         <div className="pointer-events-none fixed inset-0 flex flex-col items-center justify-center gap-4 bg-black/30">
           <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-[#D4AF37]/30 bg-[#181612]/90">
             <Loader2 className="h-8 w-8 animate-spin text-[#D4AF37]" />
@@ -542,7 +539,7 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
               onClose();
             }}
             aria-label="Back"
-            className="flex h-12 items-center gap-2 rounded-xl border border-[#2C2C2C] bg-[#191714]/90 px-4 text-sm font-semibold text-[#F4F1EA] shadow-lg backdrop-blur-sm hover:border-[#D4AF37]"
+            className="flex h-12 items-center gap-2 rounded-xl border border-[#2C2C2C] bg-[#191714]/95 px-4 text-sm font-semibold text-[#F4F1EA] shadow-lg hover:border-[#D4AF37]"
           >
             <ArrowLeft className="h-5 w-5" />
             <span>Back</span>

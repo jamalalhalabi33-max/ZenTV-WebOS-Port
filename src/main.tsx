@@ -2,6 +2,7 @@ import './lib/polyfills';
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import {isWebOsRuntime} from './lib/storage';
 import './index.css';
 
 // Detect Flexbox `gap` support (landed in Chromium 84; LG webOS 5 / OLED55CX6LA uses Chromium 68)
@@ -28,6 +29,9 @@ function detectFlexGapSupport(): void {
 
 if (typeof document !== 'undefined') {
   detectFlexGapSupport();
+  if (isWebOsRuntime()) {
+    document.documentElement.classList.add('zen-tv-scale');
+  }
 }
 
 interface ErrorBoundaryState {
