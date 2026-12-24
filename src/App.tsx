@@ -1,5 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { EyeOff } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   AppSettings,
   FavoriteCategory,
@@ -23,8 +22,18 @@ import {
   setSpatialFocus,
   waitAndFocus,
 } from './lib/dpad';
-import { resolveFavoriteColorPreset } from './lib/favoritePalette';
+import { containsArabic, resolveFavoriteColorPreset } from './lib/favoritePalette';
 import { filterAndRank } from './lib/searchMatcher';
+import { buildIosSquirclePath } from './lib/squircle';
+import {
+  calcFocusPillDurationMs,
+  calcSlidingPillDurationMs,
+  easeOutInterpolator,
+  NAV_PILL_TIMINGS,
+  prefersReducedMotion,
+  SPRING_APPLE_PILL,
+  SPRING_SNAPPY,
+} from './lib/zenMotion';
 import {
   loadFavoriteCategories,
   loadFavorites,
@@ -191,64 +200,124 @@ interface FavCatCardProps {
   onOptions: () => void;
 }
 
-/** 1:1 item_favorite_category_card.xml */
+/** 1:1 item_favorite_category_card.xml + IosSquircleDrawable (no portal name, no star, Space Grotesk 19.5sp) */
 const FavCatCard: React.FC<FavCatCardProps> = React.memo(({ favCat, isDefault, onOpen, onOptions }) => {
   const handlers = useLongPress(onOpen, onOptions);
   const preset = resolveFavoriteColorPreset(favCat.colorKey);
-  const hasCustom = Boolean(favCat.colorKey);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const [geom, setGeom] = useState<{ w: number; h: number; dp: number } | null>(null);
 
-  const customStyle: React.CSSProperties = hasCustom
-    ? ({
-        backgroundColor: preset.cardFillColor,
-        borderColor: preset.cardStrokeColor,
-        '--fav-focus-bg': preset.cardFocusedFillColor,
-        '--fav-focus-border': preset.cardFocusBorderColor,
-      } as React.CSSProperties)
-    : {};
+  const measure = useCallback(() => {
+    const el = btnRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 1 || rect.height <= 1) return;
+    const rootPx = parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 32;
+    const dp = rootPx / 16;
+    const w = Math.round(rect.width * 10) / 10;
+    const h = Math.round(rect.height * 10) / 10;
+    setGeom((prev) => (prev && prev.w === w && prev.h === h && prev.dp === dp ? prev : { w, h, dp }));
+  }, []);
+
+  useLayoutEffect(() => {
+    measure();
+    if (typeof window === 'undefined') return;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && btnRef.current) {
+      ro = new ResizeObserver(() => measure());
+      ro.observe(btnRef.current);
+    }
+    window.addEventListener('resize', measure);
+    return () => {
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [measure, favCat.title]);
+
+  const isArabic = containsArabic(favCat.title);
+
+  const paths = useMemo(() => {
+    if (!geom) return null;
+    const { w, h, dp } = geom;
+    const restStroke = 3.2 * dp;
+    const focusStroke = 5.0 * dp;
+    const radius = 20 * dp;
+    const restInset = restStroke * 0.5;
+    const focusInset = focusStroke * 0.5;
+    return {
+      restStroke,
+      focusStroke,
+      restD: buildIosSquirclePath(
+        restInset,
+        restInset,
+        w - restInset,
+        h - restInset,
+        Math.max(0, radius - restInset)
+      ),
+      focusD: buildIosSquirclePath(
+        focusInset,
+        focusInset,
+        w - focusInset,
+        h - focusInset,
+        Math.max(0, radius - focusInset)
+      ),
+    };
+  }, [geom]);
 
   return (
     <button
+      ref={btnRef}
       type="button"
       data-focusable="true"
       data-focus-key={`favcat:${favCat.id}`}
       data-focus-default={isDefault ? 'true' : undefined}
-      data-card-variant={hasCustom ? 'custom' : 'gold'}
-      style={customStyle}
+      data-card-variant="squircle"
+      aria-label={favCat.title}
       {...handlers}
-      className={`relative flex min-h-[4.25rem] w-full items-center justify-center rounded-[1.25rem] border px-[2.75rem] py-[0.875rem] text-center ${
-        hasCustom ? '' : 'border-[#5C4A21] bg-gradient-to-br from-[#241F14] to-[#1B1915]'
-      }`}
+      className="zen-fav-cat-bar flex min-h-[4.25rem] w-full items-center justify-center rounded-[1.25rem] px-[1.125rem] py-[0.875rem] text-center"
     >
-      <div className="min-w-0 max-w-full">
-        <div
-          className="font-arabic truncate text-[1.125rem] font-bold leading-snug"
-          style={{ color: preset.titleTextColor }}
+      {geom && paths ? (
+        <svg
+          aria-hidden="true"
+          width={geom.w}
+          height={geom.h}
+          viewBox={`0 0 ${geom.w} ${geom.h}`}
+          className="pointer-events-none absolute left-0 top-0 h-full w-full"
         >
-          {favCat.title}
-        </div>
-        <div
-          className="mt-[0.125rem] flex items-center justify-center overflow-hidden whitespace-nowrap text-[0.72rem]"
-          style={{ color: hasCustom ? preset.titleTextColor : '#9E9B93', opacity: hasCustom ? 0.85 : 1 }}
-        >
-          <span className="truncate">{favCat.portalName}</span>
-          <span className="mx-[0.3rem] shrink-0" aria-hidden="true">·</span>
-          <span className="shrink-0">
-            {favCat.mediaType === 'itv' ? 'Live TV' : favCat.mediaType === 'vod' ? 'Movies' : 'Shows'}
-          </span>
-          {favCat.hide4k8k && (
-            <span className="ml-[0.375rem] inline-flex shrink-0 items-center font-semibold">
-              <EyeOff className="mr-[0.2rem] h-[0.75rem] w-[0.75rem] shrink-0" />
-              No 4K
-            </span>
-          )}
-        </div>
-      </div>
+          <path
+            className="zen-fav-cat-svg-rest"
+            d={paths.restD}
+            fill={preset.cardFillColor}
+            stroke={preset.cardStrokeColor}
+            strokeWidth={paths.restStroke}
+            strokeLinejoin="round"
+          />
+          <path
+            className="zen-fav-cat-svg-focus"
+            d={paths.focusD}
+            fill={preset.cardFocusedFillColor}
+            stroke={preset.cardFocusBorderColor}
+            strokeWidth={paths.focusStroke}
+            strokeLinejoin="round"
+          />
+        </svg>
+      ) : (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute left-0 top-0 h-full w-full rounded-[1.25rem] border-[0.2rem]"
+          style={{
+            backgroundColor: preset.cardFillColor,
+            borderColor: preset.cardStrokeColor,
+          }}
+        />
+      )}
       <span
-        aria-hidden="true"
-        className="absolute right-[1rem] top-1/2 -translate-y-1/2"
-        style={{ color: preset.iconTintColor }}
+        className={`zen-fav-cat-label relative z-10 line-clamp-2 max-w-full text-[1.21875rem] font-bold leading-[1.08] ${
+          isArabic ? 'font-arabic' : ''
+        }`}
+        style={{ color: preset.titleTextColor }}
       >
-        <ZenStarFilledIcon className="h-[1.125rem] w-[1.125rem]" />
+        {favCat.title}
       </span>
     </button>
   );
@@ -267,8 +336,51 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>(() => loadSettings().starterTab || 'home');
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
-  const [navFocusedId, setNavFocusedId] = useState<NavTab | null>(null);
-  const [navNudgeKey, setNavNudgeKey] = useState(0);
+  const prevTabIdxRef = useRef<number>(
+    Math.max(
+      0,
+      NAV_ITEMS.findIndex((n) => n.id === (loadSettings().starterTab || 'home'))
+    )
+  );
+  const [tabSlideDir, setTabSlideDir] = useState<'down' | 'up'>('down');
+
+  // 1:1 MainActivity.kt sidebar pill refs & animation state (zero re-renders per frame)
+  const navBtnRefs = useRef<Record<NavTab, HTMLButtonElement | null>>({
+    home: null,
+    favorites: null,
+    matches: null,
+    settings: null,
+  });
+  const navIconRefs = useRef<Record<NavTab, HTMLSpanElement | null>>({
+    home: null,
+    favorites: null,
+    matches: null,
+    settings: null,
+  });
+  const slidingPillRef = useRef<HTMLDivElement | null>(null);
+  const focusPillRef = useRef<HTMLDivElement | null>(null);
+  const slidingPillStateRef = useRef<{
+    y: number;
+    h: number;
+    visible: boolean;
+    raf: number;
+    tab: NavTab | null;
+  }>({ y: 0, h: 0, visible: false, raf: 0, tab: null });
+  const focusPillStateRef = useRef<{
+    y: number;
+    h: number;
+    alpha: number;
+    visible: boolean;
+    raf: number;
+    hideTimer: number;
+    tab: NavTab | null;
+  }>({ y: 0, h: 0, alpha: 0, visible: false, raf: 0, hideTimer: 0, tab: null });
+  const iconNudgeStateRef = useRef<{ raf: number; tab: NavTab | null }>({
+    raf: 0,
+    tab: null,
+  });
+  const activeNavTabRef = useRef<NavTab | null>(loadSettings().starterTab || 'home');
+  const focusedNavTabRef = useRef<NavTab | null>(null);
 
   useEffect(() => {
     const trimmed = searchQuery;
@@ -357,8 +469,278 @@ export default function App() {
       matchModalOpen
   );
 
+  const getNavPillMetrics = useCallback((tab: NavTab) => {
+    const btn = navBtnRefs.current[tab];
+    if (!btn || btn.offsetHeight <= 0) return null;
+    const rootPx = parseFloat(window.getComputedStyle(document.documentElement).fontSize || '16') || 16;
+    // 1:1 bg_nav_sliding_pill.xml / bg_nav_focus_pill.xml inset="1dp"
+    const insetPx = rootPx * 0.0625;
+    return {
+      y: btn.offsetTop + insetPx,
+      h: Math.max(0, btn.offsetHeight - insetPx * 2),
+      pitch: btn.offsetHeight,
+    };
+  }, []);
+
+  const updateSlidingPill = useCallback(
+    (tab: NavTab | null, animate: boolean) => {
+      const el = slidingPillRef.current;
+      const st = slidingPillStateRef.current;
+      if (!el) return;
+      if (st.raf) {
+        window.cancelAnimationFrame(st.raf);
+        st.raf = 0;
+      }
+      if (!tab) {
+        st.visible = false;
+        st.tab = null;
+        el.style.opacity = '0';
+        return;
+      }
+      const metrics = getNavPillMetrics(tab);
+      if (!metrics) return;
+      const { y: targetY, h: targetH, pitch } = metrics;
+      st.tab = tab;
+      if (Math.abs(st.h - targetH) > 0.25) {
+        st.h = targetH;
+        el.style.height = `${targetH}px`;
+      }
+      const wasVisible = st.visible;
+      const startY = st.y;
+      const distPx = Math.abs(targetY - startY);
+      const shouldAnimate =
+        wasVisible && animate && !prefersReducedMotion() && distPx > 0.5;
+      if (!shouldAnimate) {
+        st.y = targetY;
+        st.visible = true;
+        el.style.transform = `translate3d(0, ${targetY}px, 0)`;
+        el.style.opacity = '1';
+        return;
+      }
+      st.visible = true;
+      el.style.opacity = '1';
+      const durMs = calcSlidingPillDurationMs(distPx, pitch);
+      const startTime = performance.now();
+      const step = (now: number) => {
+        const rawT = Math.min(1, Math.max(0, (now - startTime) / durMs));
+        if (rawT >= 1) {
+          st.raf = 0;
+          st.y = targetY;
+          el.style.transform = `translate3d(0, ${targetY}px, 0)`;
+          return;
+        }
+        const p = SPRING_APPLE_PILL.getInterpolation(rawT);
+        const curY = startY + (targetY - startY) * p;
+        st.y = curY;
+        el.style.transform = `translate3d(0, ${curY}px, 0)`;
+        st.raf = window.requestAnimationFrame(step);
+      };
+      st.raf = window.requestAnimationFrame(step);
+    },
+    [getNavPillMetrics]
+  );
+
+  const updateFocusPill = useCallback(
+    (tab: NavTab | null, animate: boolean) => {
+      const el = focusPillRef.current;
+      const st = focusPillStateRef.current;
+      if (!el) return;
+      if (st.hideTimer) {
+        window.clearTimeout(st.hideTimer);
+        st.hideTimer = 0;
+      }
+      if (st.raf) {
+        window.cancelAnimationFrame(st.raf);
+        st.raf = 0;
+      }
+      // Strict invariant: gray focus pill NEVER appears on top of or under the active gold tab
+      const effectiveTab = tab && tab !== activeNavTabRef.current ? tab : null;
+      if (!effectiveTab) {
+        if (!st.visible) return;
+        st.tab = null;
+        if (!animate || prefersReducedMotion()) {
+          st.visible = false;
+          st.alpha = 0;
+          el.style.opacity = '0';
+          return;
+        }
+        const startAlpha = st.alpha;
+        const startTime = performance.now();
+        const durMs = 100;
+        const fadeOut = (now: number) => {
+          const rawT = Math.min(1, Math.max(0, (now - startTime) / durMs));
+          if (rawT >= 1) {
+            st.raf = 0;
+            st.visible = false;
+            st.alpha = 0;
+            el.style.opacity = '0';
+            return;
+          }
+          const p = easeOutInterpolator(rawT);
+          const a = startAlpha * (1 - p);
+          st.alpha = a;
+          el.style.opacity = `${a}`;
+          st.raf = window.requestAnimationFrame(fadeOut);
+        };
+        st.raf = window.requestAnimationFrame(fadeOut);
+        return;
+      }
+
+      const metrics = getNavPillMetrics(effectiveTab);
+      if (!metrics) return;
+      const { y: targetY, h: targetH, pitch } = metrics;
+      st.tab = effectiveTab;
+      if (Math.abs(st.h - targetH) > 0.25) {
+        st.h = targetH;
+        el.style.height = `${targetH}px`;
+      }
+      const wasVisible = st.visible;
+      if (!wasVisible) {
+        // Snap immediately to targetY — never slide out from behind the yellow active pill
+        st.y = targetY;
+        st.visible = true;
+        el.style.transform = `translate3d(0, ${targetY}px, 0)`;
+        if (!animate || prefersReducedMotion()) {
+          st.alpha = 1;
+          el.style.opacity = '1';
+          return;
+        }
+        st.alpha = 0;
+        el.style.opacity = '0';
+        const startTime = performance.now();
+        const durMs = 120;
+        const fadeIn = (now: number) => {
+          const rawT = Math.min(1, Math.max(0, (now - startTime) / durMs));
+          if (rawT >= 1) {
+            st.raf = 0;
+            st.alpha = 1;
+            el.style.opacity = '1';
+            return;
+          }
+          const p = easeOutInterpolator(rawT);
+          const a = Math.min(1, Math.max(0, p));
+          st.alpha = a;
+          el.style.opacity = `${a}`;
+          st.raf = window.requestAnimationFrame(fadeIn);
+        };
+        st.raf = window.requestAnimationFrame(fadeIn);
+        return;
+      }
+
+      const startY = st.y;
+      const startAlpha = st.alpha;
+      const distPx = Math.abs(targetY - startY);
+      if (!animate || prefersReducedMotion() || (distPx <= 0.5 && startAlpha >= 0.99)) {
+        st.y = targetY;
+        st.alpha = 1;
+        el.style.transform = `translate3d(0, ${targetY}px, 0)`;
+        el.style.opacity = '1';
+        return;
+      }
+      const durMs = calcFocusPillDurationMs(distPx, pitch);
+      const startTime = performance.now();
+      const glide = (now: number) => {
+        const rawT = Math.min(1, Math.max(0, (now - startTime) / durMs));
+        if (rawT >= 1) {
+          st.raf = 0;
+          st.y = targetY;
+          st.alpha = 1;
+          el.style.transform = `translate3d(0, ${targetY}px, 0)`;
+          el.style.opacity = '1';
+          return;
+        }
+        const p = SPRING_APPLE_PILL.getInterpolation(rawT);
+        const curY = startY + (targetY - startY) * p;
+        st.y = curY;
+        el.style.transform = `translate3d(0, ${curY}px, 0)`;
+        if (startAlpha < 0.99) {
+          const a = Math.min(1, Math.max(0, startAlpha + (1 - startAlpha) * p));
+          st.alpha = a;
+          el.style.opacity = `${a}`;
+        }
+        st.raf = window.requestAnimationFrame(glide);
+      };
+      st.raf = window.requestAnimationFrame(glide);
+    },
+    [getNavPillMetrics]
+  );
+
+  const triggerNavIconNudge = useCallback((tab: NavTab) => {
+    const nudge = iconNudgeStateRef.current;
+    if (nudge.raf) {
+      window.cancelAnimationFrame(nudge.raf);
+      nudge.raf = 0;
+    }
+    if (nudge.tab && navIconRefs.current[nudge.tab]) {
+      navIconRefs.current[nudge.tab]!.style.transform = '';
+    }
+    nudge.tab = tab;
+    const iconEl = navIconRefs.current[tab];
+    if (!iconEl || prefersReducedMotion()) return;
+    const startScale = NAV_PILL_TIMINGS.ICON_NUDGE_START_SCALE;
+    const durMs = NAV_PILL_TIMINGS.ICON_NUDGE_MS;
+    const startTime = performance.now();
+    iconEl.style.transform = `scale3d(${startScale}, ${startScale}, 1)`;
+    const tick = (now: number) => {
+      const rawT = Math.min(1, Math.max(0, (now - startTime) / durMs));
+      if (rawT >= 1) {
+        nudge.raf = 0;
+        iconEl.style.transform = '';
+        return;
+      }
+      const p = SPRING_SNAPPY.getInterpolation(rawT);
+      const s = startScale + (1 - startScale) * p;
+      iconEl.style.transform = `scale3d(${s}, ${s}, 1)`;
+      nudge.raf = window.requestAnimationFrame(tick);
+    };
+    nudge.raf = window.requestAnimationFrame(tick);
+  }, []);
+
+  // Sync gold active pill position whenever activeTab or portal view changes
+  const pillActiveTab: NavTab | null = !activePortal && !activePlaylist ? activeTab : null;
+  useLayoutEffect(() => {
+    activeNavTabRef.current = pillActiveTab;
+    updateSlidingPill(pillActiveTab, true);
+    if (focusedNavTabRef.current && focusedNavTabRef.current === pillActiveTab) {
+      updateFocusPill(null, false);
+    }
+  }, [pillActiveTab, updateSlidingPill, updateFocusPill]);
+
+  // Keep pill geometry exact across viewport / 1080p <-> 4K font-size resizes
   useEffect(() => {
-    waitAndFocus({ selector: 'main [data-focus-default="true"]', timeoutMs: 800 });
+    const onResize = () => {
+      if (activeNavTabRef.current) {
+        updateSlidingPill(activeNavTabRef.current, false);
+      }
+      if (focusedNavTabRef.current && focusedNavTabRef.current !== activeNavTabRef.current) {
+        updateFocusPill(focusedNavTabRef.current, false);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [updateSlidingPill, updateFocusPill]);
+
+  // Clean up any running nav pill animations on unmount
+  useEffect(() => {
+    return () => {
+      const sl = slidingPillStateRef.current;
+      const fc = focusPillStateRef.current;
+      const nd = iconNudgeStateRef.current;
+      if (sl.raf) window.cancelAnimationFrame(sl.raf);
+      if (fc.raf) window.cancelAnimationFrame(fc.raf);
+      if (fc.hideTimer) window.clearTimeout(fc.hideTimer);
+      if (nd.raf) window.cancelAnimationFrame(nd.raf);
+    };
+  }, []);
+
+  useEffect(() => {
+    // 1:1 MainActivity.kt boot behavior: land focus on active sidebar tab (user presses Right to enter)
+    const initialTab = loadSettings().starterTab || 'home';
+    waitAndFocus({
+      focusKey: `nav:${initialTab}`,
+      selector: '[data-nav-active="true"]',
+      timeoutMs: 800,
+    });
     // Delay local proxy service handshake slightly so first frame paints & input stays instant on cold TV boot
     const bootTimer = window.setTimeout(() => {
       void ensureWebOsProxyService();
@@ -695,7 +1077,7 @@ export default function App() {
         if (activeTab !== 'home') {
           setActiveFavCategoryId(null);
           setActiveTab('home');
-          waitAndFocus({ focusKey: recallFocus('home'), selector: 'main [data-focus-default="true"]' });
+          waitAndFocus({ focusKey: 'nav:home', selector: '[data-focus-key="nav:home"]' });
         }
         return;
       }
@@ -794,10 +1176,7 @@ export default function App() {
     [favoriteCategories, debouncedSearchQuery]
   );
 
-  const activeNavIdx = NAV_ITEMS.findIndex((n) => n.id === activeTab);
-  const pillVisible = !activePortal && !activePlaylist && activeNavIdx >= 0;
-  const pillYRem = activeNavIdx * (NAV_ITEM_HEIGHT_REM + NAV_ITEM_GAP_REM);
-  const activeNavIsFocused = navFocusedId === activeTab;
+  const tabAnimClass = tabSlideDir === 'up' ? 'zen-tab-enter-up' : 'zen-tab-enter-down';
 
   const makeVirtualPlaylistPortal = (pl: M3uPlaylist): StalkerPortal => ({
     id: pl.id,
@@ -854,18 +1233,20 @@ export default function App() {
           )}
         </div>
 
-        {/* Gliding Gold Sliding Active Pill Navigation */}
+        {/* 1:1 MainActivity.kt Dual Gliding Pill Navigation (v_nav_focus_pill behind v_nav_sliding_pill) */}
         <nav className="relative flex flex-col">
           <div
+            ref={focusPillRef}
             aria-hidden="true"
-            className={`zen-nav-pill pointer-events-none absolute left-0 right-0 top-0 ${
-              activeNavIsFocused ? 'zen-nav-pill-focused' : ''
-            }`}
-            style={{
-              height: `${NAV_ITEM_HEIGHT_REM}rem`,
-              transform: `translateY(${pillYRem}rem)`,
-              opacity: pillVisible ? 1 : 0,
-            }}
+            className="zen-nav-focus-pill pointer-events-none absolute left-[0.0625rem] right-[0.0625rem] top-0"
+            style={{ opacity: 0 }}
+          />
+
+          <div
+            ref={slidingPillRef}
+            aria-hidden="true"
+            className="zen-nav-pill pointer-events-none absolute left-[0.0625rem] right-[0.0625rem] top-0"
+            style={{ opacity: 0 }}
           />
 
           {NAV_ITEMS.map((item, idx) => {
@@ -874,25 +1255,57 @@ export default function App() {
             return (
               <button
                 key={item.id}
+                ref={(el) => {
+                  navBtnRefs.current[item.id] = el;
+                }}
                 type="button"
                 data-focusable="true"
                 data-nav-item="true"
                 data-nav-active={active ? 'true' : undefined}
                 data-focus-key={`nav:${item.id}`}
-                onFocus={() => setNavFocusedId(item.id)}
-                onBlur={() => setNavFocusedId((prev) => (prev === item.id ? null : prev))}
+                onFocus={() => {
+                  focusedNavTabRef.current = item.id;
+                  const fc = focusPillStateRef.current;
+                  if (fc.hideTimer) {
+                    window.clearTimeout(fc.hideTimer);
+                    fc.hideTimer = 0;
+                  }
+                  updateFocusPill(item.id, true);
+                }}
+                onBlur={() => {
+                  const fc = focusPillStateRef.current;
+                  if (fc.hideTimer) window.clearTimeout(fc.hideTimer);
+                  fc.hideTimer = window.setTimeout(() => {
+                    fc.hideTimer = 0;
+                    const activeEl = document.activeElement as HTMLElement | null;
+                    const stillOnNav = Boolean(
+                      activeEl && activeEl.getAttribute('data-nav-item') === 'true'
+                    );
+                    if (!stillOnNav) {
+                      focusedNavTabRef.current = null;
+                      updateFocusPill(null, true);
+                    }
+                  }, 0);
+                }}
                 onClick={() => {
+                  const nextIdx = NAV_ITEMS.findIndex((n) => n.id === item.id);
+                  if (nextIdx >= 0 && prevTabIdxRef.current !== nextIdx) {
+                    setTabSlideDir(nextIdx > prevTabIdxRef.current ? 'down' : 'up');
+                    prevTabIdxRef.current = nextIdx;
+                  }
+                  const tabChanged = activeTab !== item.id || Boolean(activePortal) || Boolean(activePlaylist);
+                  // Immediately clear the gray focus pill before sliding the gold pill so only one bar moves
+                  activeNavTabRef.current = item.id;
+                  updateFocusPill(null, false);
                   setActiveTab(item.id);
                   setActivePortalId(null);
                   setActivePlaylistId(null);
                   setActiveSection(null);
                   setActiveFavCategoryId(null);
-                  setNavNudgeKey((n) => n + 1);
-                  waitAndFocus({
-                    selector: 'main [data-focus-default="true"]',
-                    timeoutMs: 450,
-                    allowFallback: false,
-                  });
+                  if (tabChanged) {
+                    triggerNavIconNudge(item.id);
+                  }
+                  // Stay on the sidebar tab so user presses Right to enter content.
                 }}
                 style={{
                   height: `${NAV_ITEM_HEIGHT_REM}rem`,
@@ -901,11 +1314,15 @@ export default function App() {
                 className="relative z-10 flex w-full items-center whitespace-nowrap rounded-[0.6875rem] border border-transparent px-[0.875rem] text-left text-[0.84375rem] font-bold text-[#F4F1EA]"
               >
                 <span
-                  key={active ? `nudge-${navNudgeKey}` : 'idle'}
-                  className={active ? 'zen-nav-icon-nudge flex shrink-0' : 'flex shrink-0'}
+                  ref={(el) => {
+                    navIconRefs.current[item.id] = el;
+                  }}
+                  className="flex shrink-0"
                 >
                   <Icon
-                    className={`h-[1.5625rem] w-[1.5625rem] ${active ? 'text-[#D4AF37]' : 'text-[#F4F1EA]'}`}
+                    className={`h-[1.5625rem] w-[1.5625rem] transition-colors duration-150 ${
+                      active ? 'text-[#D4AF37]' : 'text-[#F4F1EA]'
+                    }`}
                   />
                 </span>
                 <span className="ml-[0.75rem]">{item.label}</span>
@@ -972,34 +1389,38 @@ export default function App() {
             }}
           />
         ) : activeTab === 'matches' ? (
-          <MatchesView
-            settings={settings}
-            portals={portals}
-            favoriteCategories={favoriteCategories}
-            onPlayStalkerChannel={(portal, item, playlist) => {
-              setActivePortalId(null);
-              setActivePlaylistId(null);
-              setActiveSection(null);
-              setActiveFavCategoryId(null);
-              setPlayback({
-                portal,
-                item,
-                playlist,
-                origin: 'matches',
-                originFocusKey: recallFocus('matches') || undefined,
-              });
-            }}
-            onSwitchEngine={handleSwitchEngine}
-            onNotify={showToast}
-            onModalActiveChange={setMatchModalOpen}
-          />
+          <div key="tab-matches" className={`${tabAnimClass} h-full`}>
+            <MatchesView
+              settings={settings}
+              portals={portals}
+              favoriteCategories={favoriteCategories}
+              onPlayStalkerChannel={(portal, item, playlist) => {
+                setActivePortalId(null);
+                setActivePlaylistId(null);
+                setActiveSection(null);
+                setActiveFavCategoryId(null);
+                setPlayback({
+                  portal,
+                  item,
+                  playlist,
+                  origin: 'matches',
+                  originFocusKey: recallFocus('matches') || undefined,
+                });
+              }}
+              onSwitchEngine={handleSwitchEngine}
+              onNotify={showToast}
+              onModalActiveChange={setMatchModalOpen}
+            />
+          </div>
         ) : activeTab === 'settings' ? (
-          <SettingsView
-            settings={settings}
-            favoriteCategories={favoriteCategories}
-            onChange={handleSettingsChange}
-            onModalActiveChange={setSettingsModalOpen}
-          />
+          <div key="tab-settings" className={`${tabAnimClass} h-full`}>
+            <SettingsView
+              settings={settings}
+              favoriteCategories={favoriteCategories}
+              onChange={handleSettingsChange}
+              onModalActiveChange={setSettingsModalOpen}
+            />
+          </div>
         ) : activeTab === 'favorites' && activeFavCategory && activeFavCatPortal ? (
           <FavoritesCategoryView
             favCategory={activeFavCategory}
@@ -1027,7 +1448,10 @@ export default function App() {
             }}
           />
         ) : activeTab === 'favorites' ? (
-          <div className="zen-fade-in flex min-h-full flex-col px-[1.125rem] pb-[1.5rem] pt-[0.875rem]">
+          <div
+            key="tab-favorites"
+            className={`${tabAnimClass} flex min-h-full flex-col px-[1.125rem] pb-[1.5rem] pt-[0.875rem]`}
+          >
             <div className="mb-[0.625rem] flex min-h-[2.875rem] items-center">
               <h1 className="font-display text-[1.125rem] font-bold tracking-tight text-[#F4F1EA]">
                 Favorites
@@ -1036,7 +1460,7 @@ export default function App() {
 
             {filteredFavCats.length === 0 && filteredFavorites.length === 0 ? (
               <div className="flex flex-1 flex-col items-center justify-center px-[1.5rem] py-[2rem] text-center">
-                <div className="zen-icon-chip flex h-[4.5rem] w-[4.5rem] items-center justify-center rounded-[0.75rem] text-[#D4AF37]">
+                <div className="zen-icon-chip flex h-[4.5rem] w-[4.5rem] items-center justify-center rounded-[0.4375rem] text-[#D4AF37]">
                   <ZenFavoritesIcon className="h-[2.375rem] w-[2.375rem]" />
                 </div>
                 <p className="font-display mt-[1rem] text-[1rem] font-bold text-[#F4F1EA]">
@@ -1047,12 +1471,15 @@ export default function App() {
                 </p>
               </div>
             ) : (
-              <div>
+              <div className="px-[0.375rem] pt-[0.25rem]">
                 {filteredFavCats.length > 0 && (
                   <section className="mb-[1.25rem]">
-                    <h2 className="px-[0.375rem] pb-[0.5rem] text-[0.8125rem] font-bold text-[#D4AF37]">
-                      Categories
-                    </h2>
+                    <div className="mb-[0.625rem] flex items-center px-[0.125rem]">
+                      <h2 className="font-display shrink-0 text-[0.75rem] font-bold tracking-[0.04em] text-[#9E9B93]">
+                        Categories
+                      </h2>
+                      <span aria-hidden="true" className="ml-[0.75rem] h-[1px] flex-1 bg-[#2C2C2C]" />
+                    </div>
                     <div className="grid grid-cols-2 gap-[0.625rem]">
                       {filteredFavCats.map((favCat, idx) => (
                         <FavCatCard
@@ -1077,9 +1504,12 @@ export default function App() {
 
                 {filteredFavorites.length > 0 && (
                   <section>
-                    <h2 className="px-[0.375rem] pb-[0.5rem] text-[0.8125rem] font-bold text-[#D4AF37]">
-                      Channels, Movies &amp; Shows
-                    </h2>
+                    <div className="mb-[0.625rem] flex items-center px-[0.125rem]">
+                      <h2 className="font-display shrink-0 text-[0.75rem] font-bold tracking-[0.04em] text-[#9E9B93]">
+                        Channels, Movies &amp; Shows
+                      </h2>
+                      <span aria-hidden="true" className="ml-[0.75rem] h-[1px] flex-1 bg-[#2C2C2C]" />
+                    </div>
                     <div className="grid grid-cols-3 gap-[0.75rem]">
                       {filteredFavorites.map((fav, idx) => {
                         const isM3u = fav.sourceKind === 'm3u' || fav.item.isDirectStream;
@@ -1142,7 +1572,10 @@ export default function App() {
           </div>
         ) : (
           /* 1:1 Home Screen (fragment_home.xml): compact 46dp '+' square + 2-column source cards */
-          <div className="zen-fade-in flex min-h-full flex-col px-[1.125rem] pb-[1.5rem] pt-[0.875rem]">
+          <div
+            key="tab-home"
+            className={`${tabAnimClass} flex min-h-full flex-col px-[1.125rem] pb-[1.5rem] pt-[0.875rem]`}
+          >
             <div className="mb-[0.625rem] flex min-h-[2.875rem] items-center justify-between">
               <h1 className="font-display text-[1.125rem] font-bold tracking-tight text-[#F4F1EA]">
                 Home
@@ -1164,7 +1597,7 @@ export default function App() {
 
             {filteredPortals.length === 0 && filteredPlaylists.length === 0 ? (
               <div className="flex flex-1 flex-col items-center justify-center px-[1.5rem] py-[2rem] text-center">
-                <div className="zen-icon-chip flex h-[4.5rem] w-[4.5rem] items-center justify-center rounded-[0.75rem] text-[#D4AF37]">
+                <div className="zen-icon-chip flex h-[4.5rem] w-[4.5rem] items-center justify-center rounded-[0.4375rem] text-[#D4AF37]">
                   <ZenStalkerIcon className="h-[2.375rem] w-[2.375rem]" />
                 </div>
                 <p className="font-display mt-[1rem] text-[1rem] font-bold text-[#F4F1EA]">

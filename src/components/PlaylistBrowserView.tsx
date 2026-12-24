@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { ZenProgressBar, ZenSkeletonCards } from './ZenLoading';
 import type { M3uPlaylist, StalkerFavorite, StalkerMediaItem } from '../types';
 import { fetchM3uPlaylistText } from '../lib/api';
 import { recallFocus, rememberFocus, waitAndFocus } from '../lib/dpad';
@@ -241,7 +241,10 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
     activeGroup === null ? groups.length : visibleEntries.length;
 
   return (
-    <div className="zen-fade-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]">
+    <div
+      key={`pl-${playlist.id}-${activeGroup === null ? 'groups' : activeGroup}`}
+      className="zen-drill-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]"
+    >
       <div className="mb-[0.625rem] flex min-h-[2.875rem] shrink-0 items-center justify-between">
         <div className="flex min-w-0 flex-1 items-center">
           <button
@@ -250,7 +253,7 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
             data-focus-scale="subtle"
             onClick={handleHeaderBack}
             aria-label="Back"
-            className="zen-btn-secondary mr-[0.75rem] flex h-[2.375rem] shrink-0 items-center px-[0.875rem]"
+            className="zen-btn-secondary zen-back-pop-in mr-[0.75rem] flex h-[2.375rem] shrink-0 items-center px-[0.875rem]"
           >
             <ZenBackIcon className="h-[1rem] w-[1rem]" />
             <span className="ml-[0.375rem] text-[0.75rem] font-bold text-[#9E9B93]">
@@ -279,7 +282,9 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
         </button>
       </div>
 
-      <div ref={scrollRef} className="zen-scroll min-h-0 flex-1 pb-[1.5rem] pt-[0.25rem]">
+      <ZenProgressBar active={loading} className="mb-[0.375rem]" />
+
+      <div ref={scrollRef} className="zen-scroll min-h-0 flex-1 px-[0.375rem] pb-[1.5rem] pt-[0.375rem]">
         {error && (
           <div className="mb-[0.875rem] rounded-[0.75rem] border border-[#E05353]/40 bg-[#2D1818] px-[1rem] py-[0.75rem] text-[0.8125rem] text-[#F4B4B4]">
             {error}
@@ -287,10 +292,13 @@ export const PlaylistBrowserView: React.FC<PlaylistBrowserViewProps> = ({
         )}
 
         {loading && entries.length === 0 ? (
-          <div className="flex h-[15rem] flex-col items-center justify-center text-[#9E9B93]">
-            <Loader2 className="h-[2.25rem] w-[2.25rem] animate-spin text-[#D4AF37]" />
-            <span className="mt-[0.75rem] text-[0.875rem]">Loading playlist…</span>
-          </div>
+          <ZenSkeletonCards
+            count={activeGroup === null ? 8 : 12}
+            columnsClass={activeGroup === null ? 'grid-cols-2' : 'grid-cols-3'}
+            heightClass={activeGroup === null ? 'h-[3.75rem]' : 'h-[4.25rem]'}
+            gapClass={activeGroup === null ? 'gap-[0.625rem]' : 'gap-[0.5rem]'}
+            label="Loading playlist"
+          />
         ) : activeGroup === null ? (
           <VirtualGrid
             items={visibleGroupItems}

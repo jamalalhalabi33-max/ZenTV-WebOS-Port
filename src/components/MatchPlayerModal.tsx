@@ -3,13 +3,13 @@ import Hls from 'hls.js';
 import {
   Cpu,
   Globe,
-  Loader2,
   Server,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import {
   ZenBackIcon,
+  ZenMatchesIcon,
   ZenPauseIcon,
   ZenPlayIcon,
   ZenRefreshIcon,
@@ -488,12 +488,9 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
 
       {(loading || buffering) && !error && (
         <div className="pointer-events-none fixed inset-0 flex flex-col items-center justify-center bg-black/30">
-          <div className="flex h-[4.5rem] w-[4.5rem] items-center justify-center rounded-[1.125rem] border border-[#D4AF37]/30 bg-[#181612]/90">
-            <Loader2 className="h-[2.125rem] w-[2.125rem] animate-spin text-[#D4AF37]" />
+          <div className="zen-icon-chip flex h-[4.5rem] w-[4.5rem] items-center justify-center bg-[#181612]/90">
+            <ZenMatchesIcon className="zen-matches-ball-spin h-[2.375rem] w-[2.375rem] text-[#D4AF37]" />
           </div>
-          <p className="mt-[1rem] text-[0.9375rem] font-semibold text-[#F4F1EA]">
-            {loading ? 'Loading…' : 'Buffering…'}
-          </p>
         </div>
       )}
 

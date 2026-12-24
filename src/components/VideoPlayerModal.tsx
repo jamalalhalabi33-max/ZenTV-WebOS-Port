@@ -3,11 +3,11 @@ import Hls from 'hls.js';
 import {
   Cpu,
   Globe,
-  Loader2,
   Maximize2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { ZenInlineDots } from './ZenLoading';
 import {
   ZenBackIcon,
   ZenFfwd10Icon,
@@ -721,10 +721,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       {/* Loading / Buffering Overlay */}
       {(loading || buffering) && !error && (
         <div className="pointer-events-none fixed inset-0 flex flex-col items-center justify-center bg-black/30">
-          <div className="flex h-[4.5rem] w-[4.5rem] items-center justify-center rounded-[1.125rem] border border-[#D4AF37]/35 bg-[#181612]/92">
-            <Loader2 className="h-[2.125rem] w-[2.125rem] animate-spin text-[#D4AF37]" />
+          <div className="zen-icon-chip flex h-[4.5rem] w-[4.5rem] items-center justify-center bg-[#181612]/90">
+            <ZenInlineDots className="text-[#D4AF37]" />
           </div>
-          <p className="mt-[1rem] text-[0.9375rem] font-semibold text-[#F4F1EA]">
+          <p className="mt-[0.875rem] text-[0.875rem] font-semibold text-[#F4F1EA]">
             {loading ? 'Loading…' : 'Buffering…'}
           </p>
         </div>

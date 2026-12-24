@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, Loader2 } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
+import { ZenInlineDots } from './ZenLoading';
 import type { StalkerPortal } from '../types';
 import { connectPortal } from '../lib/api';
 import { focusFirstInScope } from '../lib/dpad';
@@ -180,8 +181,8 @@ export const AddPortalModal: React.FC<AddPortalModalProps> = ({
             disabled={testing}
             className="zen-btn-primary ml-[0.625rem] flex h-[2.75rem] min-w-[7.5rem] items-center justify-center px-[1.25rem] text-[0.875rem] font-bold disabled:opacity-60"
           >
-            {testing && <Loader2 className="mr-[0.5rem] h-[1rem] w-[1rem] animate-spin" />}
-            {testing ? 'Connecting…' : editingPortal ? 'Save' : 'Add Portal'}
+            {testing && <ZenInlineDots className="mr-[0.5rem]" />}
+            {testing ? 'Connecting' : editingPortal ? 'Save' : 'Add Portal'}
           </button>
         </div>
       </form>

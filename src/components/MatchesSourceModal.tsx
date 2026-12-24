@@ -102,7 +102,7 @@ export const MatchesSourceModal: React.FC<MatchesSourceModalProps> = ({
                 No favorite categories yet. Save your beIN category from Home first.
               </div>
             ) : (
-              <div className="zen-scroll max-h-[13rem] space-y-[0.5rem] pr-[0.25rem]">
+              <div className="zen-scroll max-h-[13rem] space-y-[0.5rem] px-[0.25rem] py-[0.25rem]">
                 {liveFavCategories.map((cat) => {
                   const active = cat.id === currentCategoryId;
                   return (

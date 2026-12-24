@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2, Server } from 'lucide-react';
+import { Server } from 'lucide-react';
 import type {
   AppSettings,
   FavoriteCategory,
@@ -21,6 +21,7 @@ import { resolveBeinChannelTarget } from '../lib/beinResolver';
 import { isBackEvent, recallFocus, rememberFocus, waitAndFocus } from '../lib/dpad';
 import { MatchPlayerModal } from './MatchPlayerModal';
 import { ZenCloseIcon, ZenMatchesIcon, ZenRefreshIcon } from './ZenIcons';
+import { ZenMatchesLoading } from './ZenLoading';
 
 const AUTO_REFRESH_MS = 60_000;
 const EARLY_LIVE_WINDOW_MS = 90_000;
@@ -61,7 +62,7 @@ interface TeamLogoSlotProps {
   ended: boolean;
 }
 
-/** 1:1 item_match_card.xml: 96dp x 96dp (6rem x 6rem) equidistant team logo inside flex-1 half */
+/** Compact equidistant team crest slot (72dp = 4.5rem) inside flex-1 half */
 const TeamLogoSlot: React.FC<TeamLogoSlotProps> = ({ logoUrl, teamName, ended }) => {
   const [failed, setFailed] = useState(false);
   const proxied = getMatchLogoUrl(logoUrl);
@@ -71,26 +72,26 @@ const TeamLogoSlot: React.FC<TeamLogoSlotProps> = ({ logoUrl, teamName, ended })
   }, [logoUrl]);
 
   return (
-    <div className="flex flex-1 items-center justify-center">
+    <div className="flex min-w-0 flex-1 items-center justify-center overflow-hidden">
       {proxied && !failed ? (
         <img
           src={proxied}
           alt={teamName}
           onError={() => setFailed(true)}
           draggable={false}
-          className={`h-[6rem] w-[6rem] select-none object-contain p-[0.25rem] ${
+          className={`h-[4.5rem] w-[4.5rem] select-none object-contain p-[0.2rem] ${
             ended ? 'opacity-45 grayscale-[55%] brightness-75' : 'opacity-100'
           }`}
         />
       ) : (
         <div
-          className={`flex h-[6rem] w-[6rem] flex-col items-center justify-center text-center ${
+          className={`flex h-[4.5rem] w-[4.5rem] flex-col items-center justify-center text-center ${
             ended ? 'opacity-45' : 'opacity-90'
           }`}
         >
-          <ZenMatchesIcon className="h-[3rem] w-[3rem] text-[#D4AF37]/75" />
+          <ZenMatchesIcon className="h-[2.25rem] w-[2.25rem] text-[#D4AF37]/75" />
           {teamName && (
-            <span className="font-arabic mt-[0.25rem] line-clamp-1 max-w-full text-[0.7rem] font-bold text-[#F4F1EA]">
+            <span className="font-arabic mt-[0.2rem] line-clamp-1 max-w-full text-[0.6875rem] font-bold text-[#F4F1EA]">
               {teamName}
             </span>
           )}
@@ -194,15 +195,8 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
     };
   }, [loadMatches]);
 
-  useEffect(() => {
-    if (!loading && matches.length > 0 && !activePlayback && !sourcePicker) {
-      waitAndFocus({
-        focusKey: recallFocus('matches'),
-        selector: 'main [data-focus-default="true"]',
-        timeoutMs: 600,
-      });
-    }
-  }, [loading, matches.length, activePlayback, sourcePicker]);
+  // Do not steal D-pad focus from the sidebar when matches finish loading;
+  // user presses Right to enter the Matches tab (1:1 Android TV behavior).
 
   useEffect(() => {
     if (!sourcePicker) return;
@@ -327,16 +321,16 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
   }, [activePlayback]);
 
   return (
-    <div className="zen-fade-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]">
+    <div className="flex h-full flex-col overflow-hidden px-[0.75rem] pt-[0.875rem]">
       {/* 1:1 Android Top Bar (minHeight 46dp = 2.875rem, Refresh 46dp = 2.875rem) */}
-      <div className="mb-[0.625rem] flex min-h-[2.875rem] shrink-0 items-center justify-between">
+      <div className="mb-[0.375rem] flex min-h-[2.875rem] shrink-0 items-center justify-between px-[0.375rem]">
         <h1 className="font-display text-[1.125rem] font-bold tracking-tight text-[#F4F1EA]">
           Matches
         </h1>
         <button
           type="button"
           data-focusable="true"
-          data-focus-scale="subtle"
+          data-focus-scale="none"
           onClick={() => void loadMatches(true)}
           aria-label="Refresh"
           className="zen-add-square flex h-[2.875rem] w-[2.875rem] shrink-0 items-center justify-center text-[#D4AF37]"
@@ -345,17 +339,12 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
         </button>
       </div>
 
-      <div className="zen-scroll min-h-0 flex-1 pb-[1.5rem]">
+      <div className="zen-scroll min-h-0 flex-1 px-[0.375rem] pb-[1.5rem] pt-[0.375rem]">
         {loading ? (
-          <div className="flex h-full min-h-[16rem] flex-col items-center justify-center text-center">
-            <Loader2 className="h-[2.5rem] w-[2.5rem] animate-spin text-[#D4AF37]" />
-            <span className="mt-[0.75rem] text-[0.875rem] font-medium text-[#9E9B93]">
-              Loading matches…
-            </span>
-          </div>
+          <ZenMatchesLoading />
         ) : error ? (
           <div className="flex h-full min-h-[16rem] flex-col items-center justify-center p-[1.5rem] text-center">
-            <div className="zen-icon-chip mb-[1rem] flex h-[4.5rem] w-[4.5rem] items-center justify-center rounded-[0.75rem] text-[#D4AF37]">
+            <div className="zen-icon-chip mb-[1rem] flex h-[4.5rem] w-[4.5rem] items-center justify-center rounded-[0.4375rem] text-[#D4AF37]">
               <ZenMatchesIcon className="h-[2.375rem] w-[2.375rem]" />
             </div>
             <p className="font-display text-[1rem] font-bold text-[#F4F1EA]">{error}</p>
@@ -363,7 +352,7 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
               type="button"
               data-focusable="true"
               data-focus-default="true"
-              data-focus-scale="subtle"
+              data-focus-scale="none"
               onClick={() => void loadMatches(false)}
               className="zen-btn-primary mt-[1rem] flex h-[2.625rem] items-center px-[1.25rem] text-[0.875rem] font-bold"
             >
@@ -373,7 +362,7 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
           </div>
         ) : matches.length === 0 ? (
           <div className="flex h-full min-h-[16rem] flex-col items-center justify-center px-[1.5rem] text-center">
-            <div className="zen-icon-chip flex h-[4.5rem] w-[4.5rem] items-center justify-center rounded-[0.75rem] text-[#D4AF37]">
+            <div className="zen-icon-chip flex h-[4.5rem] w-[4.5rem] items-center justify-center rounded-[0.4375rem] text-[#D4AF37]">
               <ZenMatchesIcon className="h-[2.375rem] w-[2.375rem]" />
             </div>
             <p className="font-display mt-[1rem] text-[1rem] font-bold text-[#F4F1EA]">
@@ -405,7 +394,7 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
                   data-focusable="true"
                   data-focus-key={`match:${match.id}`}
                   data-focus-default={idx === 0 ? 'true' : undefined}
-                  data-focus-scale="subtle"
+                  data-focus-scale="none"
                   data-card-variant={live ? 'live' : ended ? 'ended' : 'upcoming'}
                   aria-label={`${match.homeName} vs ${match.awayName}`}
                   onClick={() => {
@@ -417,13 +406,13 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
                       onNotify(match.localTimeText || 'TBD');
                     }
                   }}
-                  className={`relative flex min-h-[8.5rem] w-full items-center justify-between rounded-[0.875rem] px-[0.75rem] py-[0.875rem] text-center transition-colors ${cardClass}`}
+                  className={`relative flex min-h-[6.75rem] w-full items-center justify-between rounded-[0.875rem] px-[0.625rem] py-[0.625rem] text-center transition-colors ${cardClass}`}
                 >
                   <TeamLogoSlot logoUrl={match.homeLogo} teamName={match.homeName} ended={ended} />
 
-                  <div className="flex w-[4rem] shrink-0 flex-col items-center justify-center">
+                  <div className="flex w-[3.75rem] shrink-0 flex-col items-center justify-center">
                     {isResolving ? (
-                      <Loader2 className="h-[1.75rem] w-[1.75rem] animate-spin text-[#D4AF37]" />
+                      <ZenMatchesIcon className="zen-matches-ball-spin h-[1.75rem] w-[1.75rem] text-[#D4AF37]" />
                     ) : live ? (
                       <span className="text-[1.1875rem] font-bold tracking-[0.04em] text-[#F4F1EA]">
                         VS
@@ -502,7 +491,7 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
                 <ZenCloseIcon className="h-[1.125rem] w-[1.125rem]" />
               </button>
             </div>
-            <div className="zen-scroll max-h-[20rem] space-y-[0.5rem] pr-[0.125rem]">
+            <div className="zen-scroll max-h-[20rem] space-y-[0.5rem] px-[0.25rem] py-[0.25rem]">
               {sourcePicker.servers.map((srv, idx) => (
                 <button
                   key={`${srv.name}-${idx}`}

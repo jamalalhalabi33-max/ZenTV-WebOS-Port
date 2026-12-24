@@ -50,7 +50,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       : 'Default';
 
   return (
-    <div className="zen-fade-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]">
+    <div className="flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]">
       {/* 1:1 Android Top Bar (minHeight 44dp = 2.75rem, 18sp Unbounded title) */}
       <div className="mb-[0.5rem] flex min-h-[2.75rem] shrink-0 items-center">
         <h1 className="font-display text-[1.125rem] font-bold tracking-tight text-[#F4F1EA]">
@@ -74,7 +74,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               data-focus-key="settings:starter-tab"
               data-focus-default="true"
               onClick={() => setStarterModalOpen(true)}
-              className="relative flex min-h-[3.25rem] w-full items-center border-b border-[#2B2823] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
+              className="relative flex min-h-[3.25rem] w-full items-center rounded-t-[0.9375rem] border-b border-[#2B2823] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
             >
               <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
                 <ZenTuneIcon className="h-full w-full" />
@@ -132,7 +132,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               data-focusable="true"
               data-settings-row="true"
               onClick={() => update({ stalkerhekEnabled: !settings.stalkerhekEnabled })}
-              className="relative flex min-h-[3.25rem] w-full items-center px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
+              className="relative flex min-h-[3.25rem] w-full items-center rounded-b-[0.9375rem] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
             >
               <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
                 <ZenLanIcon className="h-full w-full" />
@@ -160,7 +160,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               data-focusable="true"
               data-settings-row="true"
               onClick={() => update({ playerEngine: 'web' })}
-              className="relative flex min-h-[3.25rem] w-full items-center border-b border-[#2B2823] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
+              className="relative flex min-h-[3.25rem] w-full items-center rounded-t-[0.9375rem] border-b border-[#2B2823] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
             >
               <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
                 <Globe className="h-full w-full" />
@@ -179,7 +179,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               data-focusable="true"
               data-settings-row="true"
               onClick={() => update({ playerEngine: 'lg-hardware' })}
-              className="relative flex min-h-[3.25rem] w-full items-center px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
+              className="relative flex min-h-[3.25rem] w-full items-center rounded-b-[0.9375rem] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
             >
               <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
                 {settings.playerEngine === 'lg-hardware' ? (

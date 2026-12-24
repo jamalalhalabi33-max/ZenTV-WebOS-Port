@@ -12,6 +12,13 @@ import { parseM3uPlaylist } from './m3uParser';
 import { filterOut4kAnd8k, is4kOr8kChannel } from './channelFilter';
 import { filterAndRank } from './searchMatcher';
 import { buildLgMediaSourceCandidates } from './webosMedia';
+import {
+  calcFocusPillDurationMs,
+  calcSlidingPillDurationMs,
+  easeOutInterpolator,
+  SPRING_APPLE_PILL,
+  SPRING_SNAPPY,
+} from './zenMotion';
 
 describe('favoritePalette (1:1 ZenTV FavoriteCategoryPalette)', () => {
   it('exposes exactly 16 named presets plus default', () => {
@@ -114,3 +121,34 @@ describe('webosMedia (LG webOS 5 / OLED55CX6LA)', () => {
     assert.match(cands[0].type, /mpegurl/i);
   });
 });
+
+describe('zenMotion (1:1 ZenTV ZenMotion.kt damped springs & TV pill timings)', () => {
+  it('starts at 0, ends at 1, and includes subtle damped overshoot for SPRING_APPLE_PILL', () => {
+    assert.equal(SPRING_APPLE_PILL.getInterpolation(0), 0);
+    assert.equal(SPRING_APPLE_PILL.getInterpolation(1), 1);
+    assert.equal(SPRING_SNAPPY.getInterpolation(0), 0);
+    assert.equal(SPRING_SNAPPY.getInterpolation(1), 1);
+    let maxApple = 0;
+    for (let i = 1; i < 100; i++) {
+      const v = SPRING_APPLE_PILL.getInterpolation(i / 100);
+      if (v > maxApple) maxApple = v;
+    }
+    assert.ok(maxApple > 1.0 && maxApple <= 1.04);
+  });
+
+  it('computes exact MainActivity.kt TV sliding and focus pill durations', () => {
+    assert.equal(calcSlidingPillDurationMs(96, 96), 245);
+    assert.equal(calcSlidingPillDurationMs(192, 96), 283);
+    assert.equal(calcSlidingPillDurationMs(288, 96), 321);
+    assert.equal(calcFocusPillDurationMs(96, 96), 255);
+    assert.equal(calcFocusPillDurationMs(192, 96), 290);
+    assert.equal(calcFocusPillDurationMs(288, 96), 325);
+  });
+
+  it('evaluates easeOutInterpolator monotonically from 0 to 1', () => {
+    assert.equal(easeOutInterpolator(0), 0);
+    assert.equal(easeOutInterpolator(1), 1);
+    assert.ok(easeOutInterpolator(0.5) > 0.65 && easeOutInterpolator(0.5) < 0.85);
+  });
+});
+
