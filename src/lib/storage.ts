@@ -136,7 +136,10 @@ export function loadFavorites(): StalkerFavorite[] {
     const raw = localStorage.getItem(KEYS.favorites);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as StalkerFavorite[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as StalkerFavorite[]).filter(
+      (f) => f && (f.mediaType === 'itv' || f.mediaType === 'vod') && f.item && (f.item.mediaType === 'itv' || f.item.mediaType === 'vod')
+    );
   } catch {
     return [];
   }
@@ -155,7 +158,10 @@ export function loadFavoriteCategories(): FavoriteCategory[] {
     const raw = localStorage.getItem(KEYS.favoriteCategories);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as FavoriteCategory[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as FavoriteCategory[]).filter(
+      (c) => c && (c.mediaType === 'itv' || c.mediaType === 'vod')
+    );
   } catch {
     return [];
   }

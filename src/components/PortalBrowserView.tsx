@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Play } from 'lucide-react';
 import { ZenInlineDots, ZenProgressBar, ZenSkeletonCards } from './ZenLoading';
 import type {
   FavoriteCategory,
@@ -11,6 +10,16 @@ import type {
 } from '../types';
 import { fetchCategories, fetchOrderedList, getProxiedImageUrl } from '../lib/api';
 import { recallFocus, rememberFocus, waitAndFocus } from '../lib/dpad';
+import { fetchAllCategoryItems } from '../lib/fetchAllCategoryItems';
+import {
+  getCachedCategories,
+  getCachedCategoriesSync,
+  getCachedList,
+  getCachedListSync,
+  prefetchLogos,
+  saveCachedCategories,
+  saveCachedList,
+} from '../lib/persistentCache';
 import { filterAndRank } from '../lib/searchMatcher';
 import { useLongPress } from '../hooks/useLongPress';
 import { MediaImage } from './MediaImage';
@@ -21,7 +30,6 @@ import {
   ZenRefreshIcon,
   ZenStalkerLiveIcon,
   ZenStalkerMoviesIcon,
-  ZenStalkerShowsIcon,
   ZenStarFilledIcon,
 } from './ZenIcons';
 
@@ -50,13 +58,12 @@ const SECTION_CARDS: Array<{
 }> = [
   { type: 'itv', title: 'Live TV', sub: 'TV Channels', icon: ZenStalkerLiveIcon },
   { type: 'vod', title: 'Movies', sub: 'VOD Library', icon: ZenStalkerMoviesIcon },
-  { type: 'series', title: 'Shows', sub: 'TV Series', icon: ZenStalkerShowsIcon },
 ];
 
 const categoryCache = new Map<string, StalkerCategory[]>();
 const listCache = new Map<
   string,
-  { items: StalkerMediaItem[]; page: number; hasMore: boolean; totalItems: number }
+  { items: StalkerMediaItem[]; totalItems: number }
 >();
 
 interface CategoryCardProps {
@@ -90,14 +97,6 @@ const CategoryCard: React.FC<CategoryCardProps> = React.memo(({
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={goldVariant ? 'gold' : undefined}
       {...handlers}
-      onContextMenu={
-        isAll
-          ? undefined
-          : (e) => {
-              e.preventDefault();
-              onLongPress();
-            }
-      }
       className={`flex h-[3.75rem] w-full items-center rounded-[1.25rem] border px-[0.875rem] py-[0.75rem] text-left ${
         isAll
           ? 'zen-cat-all'
@@ -150,10 +149,6 @@ const ChannelRowCard: React.FC<ChannelRowProps> = React.memo(({
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
       {...handlers}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        onLongPress();
-      }}
       className={`relative flex h-[4.25rem] w-full items-center justify-center rounded-[1.25rem] border px-[0.875rem] py-[0.75rem] text-center ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
@@ -201,16 +196,12 @@ const PosterCard: React.FC<PosterCardProps> = React.memo(({
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
       {...handlers}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        onLongPress();
-      }}
       className={`relative flex h-[15.5rem] w-full flex-col items-center rounded-[1.25rem] border px-[0.5rem] pb-[0.625rem] pt-[0.5rem] text-center ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
       <div className="zen-logo-vignette flex h-[10.875rem] w-full shrink-0 items-center justify-center overflow-hidden p-[0.125rem]">
-        <MediaImage src={imgUrl} alt={item.name} mediaType={mediaType} fit="contain" />
+        <MediaImage src={imgUrl} alt={item.name} mediaType={mediaType} fit="contain" cacheScope="poster" />
       </div>
       <div className="mt-[0.5rem] flex w-full flex-1 flex-col justify-center px-[0.25rem]">
         <div className="font-arabic line-clamp-2 text-center text-[0.8125rem] font-bold leading-[1.12] text-[#F4F1EA]">
@@ -248,15 +239,10 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
   const [categories, setCategories] = useState<StalkerCategory[]>([]);
   const [activeCategory, setActiveCategory] = useState<StalkerCategory | null>(null);
   const [items, setItems] = useState<StalkerMediaItem[]>([]);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
   const [totalItems, setTotalItems] = useState(0);
   const [loadingCats, setLoadingCats] = useState(false);
   const [loadingItems, setLoadingItems] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const [activeShow, setActiveShow] = useState<StalkerMediaItem | null>(null);
-  const [activeSeason, setActiveSeason] = useState<StalkerMediaItem | null>(null);
 
   const [crossSearchItems, setCrossSearchItems] = useState<StalkerMediaItem[]>([]);
   const [searchingAcross, setSearchingAcross] = useState(false);
@@ -291,8 +277,6 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
   }, [favoriteCategories, portal.id]);
 
   useEffect(() => {
-    setActiveShow(null);
-    setActiveSeason(null);
     setCrossSearchItems([]);
     setError(null);
 
@@ -317,9 +301,10 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
     }
 
     const cacheKey = `${portal.id}:${section}`;
-    const cached = categoryCache.get(cacheKey);
-    if (cached && cached.length > 0) {
-      setCategories(cached);
+    const memCached = categoryCache.get(cacheKey) || getCachedCategoriesSync(cacheKey);
+    if (memCached && memCached.length > 0) {
+      categoryCache.set(cacheKey, memCached);
+      setCategories(memCached);
       setLoadingCats(false);
       if (!initialCategoryId) {
         waitAndFocus({ focusKey: recallFocus(catsScopeKey), selector: '[data-focus-default="true"]' });
@@ -331,17 +316,30 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
     setLoadingCats(true);
     setCategories([]);
 
-    fetchCategories(portal, section)
-      .then((res) => {
-        if (cancelled) return;
-        categoryCache.set(cacheKey, res.categories);
-        setCategories(res.categories);
-        if (res.portal.lastToken !== portal.lastToken || res.portal.endpointUrl !== portal.endpointUrl) {
-          onUpdatePortal(res.portal);
+    getCachedCategories(cacheKey)
+      .then((persisted) => {
+        if (cancelled) return null;
+        if (persisted && persisted.length > 0) {
+          categoryCache.set(cacheKey, persisted);
+          setCategories(persisted);
+          setLoadingCats(false);
+          if (!initialCategoryId) {
+            waitAndFocus({ focusKey: recallFocus(catsScopeKey), selector: '[data-focus-default="true"]' });
+          }
+          return null;
         }
-        if (!initialCategoryId) {
-          waitAndFocus({ focusKey: recallFocus(catsScopeKey), selector: '[data-focus-default="true"]' });
-        }
+        return fetchCategories(portal, section).then((res) => {
+          if (cancelled) return;
+          categoryCache.set(cacheKey, res.categories);
+          saveCachedCategories(cacheKey, res.categories);
+          setCategories(res.categories);
+          if (res.portal.lastToken !== portal.lastToken || res.portal.endpointUrl !== portal.endpointUrl) {
+            onUpdatePortal(res.portal);
+          }
+          if (!initialCategoryId) {
+            waitAndFocus({ focusKey: recallFocus(catsScopeKey), selector: '[data-focus-default="true"]' });
+          }
+        });
       })
       .catch((err) => {
         if (!cancelled) {
@@ -359,20 +357,35 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
   }, [section, portal.id]);
 
   const loadList = useCallback(
-    async (targetPage: number, append: boolean, forceRefresh = false) => {
+    async (forceRefresh = false) => {
       if (!section || !activeCategory) return;
       const myReq = ++reqIdRef.current;
-      const trimmedSearch = activeShow ? '' : searchQuery.trim();
-      const cacheKey = `${portal.id}:${section}:${activeCategory.id}:${activeShow?.id || ''}:${activeSeason?.id || ''}`;
+      const trimmedSearch = searchQuery.trim();
+      const cacheKey = `portal:${portal.id}:${section}:${activeCategory.id}`;
 
-      if (!trimmedSearch && !append && !forceRefresh) {
-        const cached = listCache.get(cacheKey);
-        if (cached && cached.items.length > 0) {
-          setItems(cached.items);
-          setPage(cached.page);
-          setHasMore(cached.hasMore);
-          setTotalItems(cached.totalItems);
+      if (!trimmedSearch && !forceRefresh) {
+        const memCached = listCache.get(cacheKey) || getCachedListSync(cacheKey);
+        if (memCached && memCached.items.length > 0) {
+          listCache.set(cacheKey, memCached);
+          setItems(memCached.items);
+          setTotalItems(memCached.totalItems);
           setLoadingItems(false);
+          if (section === 'itv') {
+            prefetchLogos(memCached.items.map((it) => getProxiedImageUrl(it.logoUrl, portal, 'logo')), 'channel');
+          }
+          waitAndFocus({ focusKey: recallFocus(itemsScopeKey), selector: '[data-focus-default="true"]' });
+          return;
+        }
+        const persisted = await getCachedList(cacheKey);
+        if (myReq !== reqIdRef.current) return;
+        if (persisted && persisted.items.length > 0) {
+          listCache.set(cacheKey, persisted);
+          setItems(persisted.items);
+          setTotalItems(persisted.totalItems);
+          setLoadingItems(false);
+          if (section === 'itv') {
+            prefetchLogos(persisted.items.map((it) => getProxiedImageUrl(it.logoUrl, portal, 'logo')), 'channel');
+          }
           waitAndFocus({ focusKey: recallFocus(itemsScopeKey), selector: '[data-focus-default="true"]' });
           return;
         }
@@ -380,78 +393,45 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
 
       setLoadingItems(true);
       setError(null);
+      let focusedFirst = false;
 
       try {
-        const pagesToFetch = trimmedSearch && !append && targetPage === 1 ? [1, 2, 3] : [targetPage];
-        const responses = await Promise.all(
-          pagesToFetch.map((p) =>
-            fetchOrderedList({
-              portal,
-              mediaType: section,
-              categoryId: activeShow ? '*' : activeCategory.id,
-              page: p,
-              search: trimmedSearch,
-              movieId: activeShow?.movieId || activeShow?.id,
-              seasonId: activeSeason?.seasonId || activeSeason?.id,
-            })
-          )
-        );
-        if (myReq !== reqIdRef.current) return;
-
-        const seen = new Set<string>();
-        const merged: StalkerMediaItem[] = [];
-        for (const r of responses) {
-          for (const it of r.result.items) {
-            const key = `${it.id}:${it.cmd}:${it.seriesNumber || 0}`;
-            if (!seen.has(key)) {
-              seen.add(key);
-              merged.push(it);
+        const result = await fetchAllCategoryItems({
+          portal,
+          mediaType: section,
+          categoryId: activeCategory.id,
+          search: trimmedSearch,
+          forceRefresh,
+          isCancelled: () => myReq !== reqIdRef.current,
+          onProgress: (partial, partialTotal, latestPortal) => {
+            if (myReq !== reqIdRef.current) return;
+            setItems(partial);
+            setTotalItems(partialTotal);
+            if (!focusedFirst && partial.length > 0) {
+              focusedFirst = true;
+              waitAndFocus({ focusKey: recallFocus(itemsScopeKey), selector: '[data-focus-default="true"]' });
             }
-          }
-        }
-
-        let nextItems = merged;
-        if (
-          activeShow &&
-          activeShow.seriesNumbers &&
-          activeShow.seriesNumbers.length > 0 &&
-          nextItems.length === 0
-        ) {
-          nextItems = activeShow.seriesNumbers.map((epNum) => ({
-            ...activeShow,
-            id: `${activeShow.id}_ep_${epNum}`,
-            kind: 'episode' as const,
-            name: `Episode ${epNum}`,
-            seriesNumber: epNum,
-          }));
-        }
-
-        const lastRes = responses[responses.length - 1];
-        const finalPage = lastRes.result.page;
-        const finalHasMore = lastRes.result.hasMore;
-        const finalTotal = lastRes.result.totalItems || nextItems.length;
-
-        setItems((prev) => {
-          const updated = append ? [...prev, ...nextItems] : nextItems;
-          if (!trimmedSearch) {
-            listCache.set(cacheKey, {
-              items: updated,
-              page: finalPage,
-              hasMore: finalHasMore,
-              totalItems: finalTotal,
-            });
-          }
-          return updated;
+            if (latestPortal.lastToken !== portal.lastToken || latestPortal.endpointUrl !== portal.endpointUrl) {
+              onUpdatePortal(latestPortal);
+            }
+          },
         });
-        setPage(finalPage);
-        setHasMore(finalHasMore);
+        if (!result || myReq !== reqIdRef.current) return;
+
+        const nextItems = result.items;
+        const finalTotal = Math.max(result.totalItems, nextItems.length);
+        setItems(nextItems);
         setTotalItems(finalTotal);
 
-        if (lastRes.portal.lastToken !== portal.lastToken || lastRes.portal.endpointUrl !== portal.endpointUrl) {
-          onUpdatePortal(lastRes.portal);
+        if (!trimmedSearch) {
+          listCache.set(cacheKey, { items: nextItems, totalItems: finalTotal });
+          saveCachedList(cacheKey, nextItems, finalTotal);
+          if (section === 'itv') {
+            prefetchLogos(nextItems.map((it) => getProxiedImageUrl(it.logoUrl, portal, 'logo')), 'channel');
+          }
         }
 
-        if (!append) {
+        if (!focusedFirst) {
           waitAndFocus({ focusKey: recallFocus(itemsScopeKey), selector: '[data-focus-default="true"]' });
         }
       } catch (err) {
@@ -465,17 +445,17 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [section, activeCategory?.id, activeShow?.id, activeSeason?.id, portal.id, portal.lastToken, portal.endpointUrl, searchQuery]
+    [section, activeCategory?.id, portal.id, portal.lastToken, portal.endpointUrl, searchQuery]
   );
 
   useEffect(() => {
     if (!section || !activeCategory) return;
     const timer = window.setTimeout(() => {
-      void loadList(1, false);
+      void loadList(false);
     }, searchQuery.trim() ? 260 : 0);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [section, activeCategory?.id, activeShow?.id, activeSeason?.id, searchQuery]);
+  }, [section, activeCategory?.id, searchQuery]);
 
   useEffect(() => {
     if (!section || activeCategory || !searchQuery.trim()) {
@@ -529,8 +509,8 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
   );
 
   const visibleItems = useMemo(() => {
-    if (!searchQuery.trim() || activeShow) return items;
-    const cached = listCache.get(`${portal.id}:${section}:${activeCategory?.id}::`);
+    if (!searchQuery.trim()) return items;
+    const cached = listCache.get(`portal:${portal.id}:${section}:${activeCategory?.id}`);
     if (!cached || cached.items.length === 0) {
       return filterAndRank(items, searchQuery, (it) => it.name);
     }
@@ -553,13 +533,11 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
       }
     }
     return filterAndRank(combined, searchQuery, (it) => it.name);
-  }, [items, searchQuery, activeShow, portal.id, section, activeCategory?.id]);
+  }, [items, searchQuery, portal.id, section, activeCategory?.id]);
 
   const handleOpenCategory = useCallback(
     (cat: StalkerCategory) => {
       rememberFocus(catsScopeKey, `cat:${cat.id}`);
-      setActiveShow(null);
-      setActiveSeason(null);
       setActiveCategory(cat);
     },
     [catsScopeKey]
@@ -568,29 +546,12 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
   const handleItemActivate = useCallback(
     (item: StalkerMediaItem, listContext: StalkerMediaItem[]) => {
       rememberFocus(itemsScopeKey, `item:${item.id}:${item.seriesNumber || 0}`);
-      if (item.kind === 'show') {
-        setActiveShow(item);
-        setActiveSeason(null);
-        return;
-      }
-      if (item.kind === 'folder') {
-        setActiveSeason(item);
-        return;
-      }
       onPlayItem(item, listContext);
     },
     [itemsScopeKey, onPlayItem]
   );
 
   const handleHeaderBack = useCallback(() => {
-    if (activeSeason) {
-      setActiveSeason(null);
-      return;
-    }
-    if (activeShow) {
-      setActiveShow(null);
-      return;
-    }
     if (activeCategory) {
       const prevCatKey = recallFocus(catsScopeKey) || `cat:${activeCategory.id}`;
       setActiveCategory(null);
@@ -605,20 +566,20 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
       return;
     }
     onBackToHome();
-  }, [activeSeason, activeShow, activeCategory, section, catsScopeKey, sectionScopeKey, onSelectSection, onBackToHome]);
+  }, [activeCategory, section, catsScopeKey, sectionScopeKey, onSelectSection, onBackToHome]);
 
   useEffect(() => {
     const onStepBack = (e: Event) => {
-      if (activeSeason || activeShow || activeCategory || section) {
+      if (activeCategory || section) {
         e.preventDefault();
         handleHeaderBack();
       }
     };
     window.addEventListener('zentv:step-back', onStepBack);
     return () => window.removeEventListener('zentv:step-back', onStepBack);
-  }, [activeSeason, activeShow, activeCategory, section, handleHeaderBack]);
+  }, [activeCategory, section, handleHeaderBack]);
 
-  // === VIEW 1: Section Chooser (1:1 item_stalker_section_card.xml) ===
+  // === VIEW 1: Section Chooser (1:1 item_stalker_section_card.xml — Live TV & Movies) ===
   if (!section) {
     return (
       <div className="zen-drill-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]">
@@ -639,7 +600,7 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
           </h1>
         </div>
 
-        <div className="grid grid-cols-3 gap-[0.75rem] pt-[0.5rem]">
+        <div className="grid grid-cols-2 gap-[0.75rem] pt-[0.5rem]">
           {SECTION_CARDS.map((card, idx) => {
             const Icon = card.icon;
             return (
@@ -672,7 +633,7 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
     );
   }
 
-  const sectionLabel = section === 'itv' ? 'Live TV' : section === 'vod' ? 'Movies' : 'Shows';
+  const sectionLabel = section === 'itv' ? 'Live TV' : 'Movies';
 
   // === VIEW 2: Categories Screen (2 columns matching Android getPlaylistAndCategorySpanCount) ===
   if (!activeCategory) {
@@ -794,8 +755,9 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
                           : w >= 680 ? 4 : w >= 460 ? 3 : 2;
                       }}
                       getItemKey={(item) => `s_${item.id}_${item.seriesNumber || 0}`}
+                      overscanRows={section === 'itv' ? 3 : 2}
                       renderItem={(item) => {
-                        const imgUrl = getProxiedImageUrl(item.logoUrl, portal);
+                        const imgUrl = getProxiedImageUrl(item.logoUrl, portal, section === 'itv' ? 'logo' : 'poster');
                         const fk = `search:${item.id}:${item.seriesNumber || 0}`;
                         const isFav = favItemKeys.has(`${item.mediaType}|${item.id}`);
                         return section === 'itv' ? (
@@ -843,15 +805,11 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
   }
 
   // === VIEW 3: Inside Category ===
-  const heading = activeSeason
-    ? activeSeason.name
-    : activeShow
-      ? activeShow.name
-      : activeCategory.title;
+  const heading = activeCategory.title;
 
   return (
     <div
-      key={`cat-${activeCategory.id}-${activeShow?.id || 'root'}-${activeSeason?.id || '0'}`}
+      key={`cat-${activeCategory.id}`}
       className="zen-drill-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]"
     >
       <div className="mb-[0.625rem] flex min-h-[2.875rem] shrink-0 items-center justify-between">
@@ -882,7 +840,7 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
           data-focusable="true"
           data-focus-scale="subtle"
           aria-label="Refresh"
-          onClick={() => void loadList(1, false, true)}
+          onClick={() => void loadList(true)}
           className="zen-add-square ml-[0.75rem] flex h-[2.875rem] w-[2.875rem] shrink-0 items-center justify-center text-[#D4AF37]"
         >
           <ZenRefreshIcon className={`h-[1.375rem] w-[1.375rem] ${loadingItems ? 'animate-spin' : ''}`} />
@@ -908,7 +866,9 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
           />
         ) : visibleItems.length === 0 ? (
           <div className="flex h-[15rem] flex-col items-center justify-center text-center">
-            <p className="font-display text-[1rem] font-bold text-[#F4F1EA]">No channels here</p>
+            <p className="font-display text-[1rem] font-bold text-[#F4F1EA]">
+              {section === 'itv' ? 'No channels here' : 'No movies here'}
+            </p>
           </div>
         ) : section === 'itv' ? (
           <VirtualGrid
@@ -931,43 +891,6 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
               />
             )}
           />
-        ) : activeShow && (activeSeason || activeShow.seriesNumbers?.length) ? (
-          <VirtualGrid
-            items={visibleItems}
-            rowHeightRem={4.25}
-            gapRem={0.5}
-            scrollContainerRef={itemScrollRef}
-            getColumns={() => 1}
-            getItemKey={(item) => `${item.id}_${item.seriesNumber || 0}`}
-            getFocusKey={(item) => `item:${item.id}:${item.seriesNumber || 0}`}
-            initialFocusKey={recallFocus(itemsScopeKey)}
-            renderItem={(item, idx) => (
-              <button
-                type="button"
-                data-focusable="true"
-                data-focus-key={`item:${item.id}:${item.seriesNumber || 0}`}
-                data-focus-default={idx === 0 ? 'true' : undefined}
-                data-focus-scale="subtle"
-                onClick={() => handleItemActivate(item, visibleItems)}
-                className="flex h-[4.25rem] w-full items-center justify-between rounded-[1.25rem] border border-[#2C2C2C] bg-[#1E1E1E] px-[1rem] text-left"
-              >
-                <div className="flex min-w-0 flex-1 items-center">
-                  <div className="zen-icon-chip flex h-[2.375rem] w-[2.375rem] shrink-0 items-center justify-center text-[#D4AF37]">
-                    <Play className="h-[1rem] w-[1rem]" />
-                  </div>
-                  <div className="ml-[0.875rem] min-w-0 flex-1">
-                    <div className="font-arabic truncate text-[0.875rem] font-bold text-[#F4F1EA]">
-                      {item.name}
-                    </div>
-                    {item.year && <div className="text-[0.75rem] text-[#9E9B93]">{item.year}</div>}
-                  </div>
-                </div>
-                <span className="ml-[0.75rem] shrink-0 text-[0.8125rem] font-bold text-[#D4AF37]">
-                  Play
-                </span>
-              </button>
-            )}
-          />
         ) : (
           <VirtualGrid
             items={visibleItems}
@@ -978,11 +901,12 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
             getItemKey={(item) => `${item.id}_${item.cmd}`}
             getFocusKey={(item) => `item:${item.id}:${item.seriesNumber || 0}`}
             initialFocusKey={recallFocus(itemsScopeKey)}
+            overscanRows={2}
             renderItem={(item, idx) => (
               <PosterCard
                 item={item}
                 mediaType={section}
-                imgUrl={getProxiedImageUrl(item.logoUrl, portal)}
+                imgUrl={getProxiedImageUrl(item.logoUrl, portal, 'poster')}
                 isFav={favItemKeys.has(`${item.mediaType}|${item.id}`)}
                 focusKey={`item:${item.id}:${item.seriesNumber || 0}`}
                 isDefault={idx === 0}
@@ -991,22 +915,6 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
               />
             )}
           />
-        )}
-
-        {hasMore && !activeShow && (
-          <div className="mt-[1.25rem] flex justify-center">
-            <button
-              type="button"
-              data-focusable="true"
-              data-focus-scale="subtle"
-              disabled={loadingItems}
-              onClick={() => void loadList(page + 1, true)}
-              className="flex h-[2.75rem] items-center rounded-[0.625rem] border border-[#D4AF37] bg-[#262215] px-[1.5rem] text-[0.875rem] font-bold text-[#D4AF37] disabled:opacity-50"
-            >
-              {loadingItems && <ZenInlineDots className="mr-[0.5rem]" />}
-              Load More
-            </button>
-          </div>
         )}
       </div>
     </div>

@@ -1,6 +1,6 @@
-export type StalkerMediaType = 'itv' | 'vod' | 'series';
+export type StalkerMediaType = 'itv' | 'vod';
 
-export type StalkerItemKind = 'channel' | 'movie' | 'show' | 'folder' | 'episode';
+export type StalkerItemKind = 'channel' | 'movie';
 
 export type StbModel = 'MAG420' | 'MAG424' | 'MAG322' | 'MAG254' | 'MAG250';
 
@@ -123,8 +123,6 @@ export interface StalkerMediaItem {
   rating?: string;
   description?: string;
   movieId?: string;
-  seasonId?: string;
-  seriesNumbers?: number[];
   seriesNumber?: number;
   hasFiles?: boolean;
   streamId?: string;
@@ -186,6 +184,8 @@ export interface ResolvedStreamInfo {
   playUrl: string;
   streamKind: 'hls' | 'mpegts' | 'file';
   upstreamUrl: string;
+  subtitleUrl?: string | null;
+  compatUrl?: string | null;
   usedStalkerhek: boolean;
   usedHlsMode: boolean;
   hlsStrategy?: string;

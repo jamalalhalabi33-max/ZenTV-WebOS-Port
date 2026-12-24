@@ -13,116 +13,235 @@ interface LongPressHandlers<T extends HTMLElement> {
   onContextMenu: (e: React.MouseEvent<T>) => void;
 }
 
-const LONG_PRESS_MS = 520;
-const SYNTHETIC_CLICK_GUARD_MS = 380;
+/**
+ * Matches Android ViewConfiguration.DEFAULT_LONG_PRESS_TIMEOUT (400ms),
+ * which the original ZenTV Android app uses via setOnLongClickListener / KeyEvent.isLongPress.
+ */
+export const LONG_PRESS_TIMEOUT_MS = 400;
+const SYNTHETIC_CLICK_GUARD_MS = 450;
+
+function isOkKey(e: KeyboardEvent | React.KeyboardEvent): boolean {
+  return e.key === 'Enter' || e.key === 'OK' || e.key === 'Select' || e.keyCode === 13;
+}
+
+/**
+ * Pure state machine for testing one-hold-one-action long-press invariants.
+ */
+export function shouldFireLongPress(state: {
+  hasCallback: boolean;
+  firedForHold: boolean;
+  lastFiredAt: number;
+  now: number;
+  minGapMs?: number;
+}): boolean {
+  if (!state.hasCallback) return false;
+  if (state.firedForHold) return false;
+  const minGap = state.minGapMs ?? SYNTHETIC_CLICK_GUARD_MS;
+  if (state.lastFiredAt > 0 && state.now - state.lastFiredAt < minGap) return false;
+  return true;
+}
 
 export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
   onActivate: () => void,
   onLongPress?: () => void
 ): LongPressHandlers<T> {
-  const timerRef = useRef<number | null>(null);
-  const triggeredRef = useRef(false);
-  const keyHeldRef = useRef(false);
-  const lastKeyHandledAtRef = useRef(0);
+  const onActivateRef = useRef(onActivate);
+  const onLongPressRef = useRef(onLongPress);
+  onActivateRef.current = onActivate;
+  onLongPressRef.current = onLongPress;
 
-  const clear = useCallback(() => {
+  const timerRef = useRef<number | null>(null);
+  const keyHeldRef = useRef(false);
+  const pointerHeldRef = useRef(false);
+  const firedForHoldRef = useRef(false);
+  const lastLongPressAtRef = useRef(0);
+  const lastReleasedAfterLongAtRef = useRef(0);
+  const lastKeyHandledAtRef = useRef(0);
+  const releaseListenerRef = useRef<((e: KeyboardEvent) => void) | null>(null);
+
+  const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
   }, []);
 
+  const detachWindowRelease = useCallback(() => {
+    if (releaseListenerRef.current) {
+      window.removeEventListener('keyup', releaseListenerRef.current, true);
+      releaseListenerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
-    return () => {
-      clear();
+    const handleWindowBlur = () => {
+      clearTimer();
+      detachWindowRelease();
+      keyHeldRef.current = false;
+      pointerHeldRef.current = false;
+      firedForHoldRef.current = false;
     };
-  }, [clear]);
+    window.addEventListener('blur', handleWindowBlur);
+    return () => {
+      window.removeEventListener('blur', handleWindowBlur);
+      clearTimer();
+      detachWindowRelease();
+    };
+  }, [clearTimer, detachWindowRelease]);
+
+  const fireLongPressOnce = useCallback((): boolean => {
+    clearTimer();
+    const now = Date.now();
+    if (
+      !shouldFireLongPress({
+        hasCallback: Boolean(onLongPressRef.current),
+        firedForHold: firedForHoldRef.current,
+        lastFiredAt: lastLongPressAtRef.current,
+        now,
+      })
+    ) {
+      return false;
+    }
+    firedForHoldRef.current = true;
+    lastLongPressAtRef.current = now;
+    lastKeyHandledAtRef.current = now;
+    onLongPressRef.current?.();
+    return true;
+  }, [clearTimer]);
 
   const startTimer = useCallback(() => {
-    if (!onLongPress) return;
-    clear();
-    triggeredRef.current = false;
+    if (!onLongPressRef.current) return;
+    if (firedForHoldRef.current || timerRef.current !== null) return;
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
-      triggeredRef.current = true;
+      fireLongPressOnce();
+    }, LONG_PRESS_TIMEOUT_MS);
+  }, [fireLongPressOnce]);
+
+  const attachWindowRelease = useCallback(() => {
+    detachWindowRelease();
+    const onWindowKeyUp = (ev: KeyboardEvent) => {
+      if (!isOkKey(ev)) return;
+      detachWindowRelease();
+      clearTimer();
+      keyHeldRef.current = false;
+      if (!pointerHeldRef.current) {
+        firedForHoldRef.current = false;
+      }
       lastKeyHandledAtRef.current = Date.now();
-      onLongPress();
-    }, LONG_PRESS_MS);
-  }, [clear, onLongPress]);
+    };
+    releaseListenerRef.current = onWindowKeyUp;
+    window.addEventListener('keyup', onWindowKeyUp, true);
+  }, [clearTimer, detachWindowRelease]);
 
   const onPointerDown = useCallback(
     (e: React.PointerEvent<T>) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (pointerHeldRef.current || keyHeldRef.current || firedForHoldRef.current) return;
+      pointerHeldRef.current = true;
       startTimer();
     },
     [startTimer]
   );
 
   const onPointerUp = useCallback(() => {
-    clear();
-  }, [clear]);
+    clearTimer();
+    pointerHeldRef.current = false;
+    if (firedForHoldRef.current) {
+      lastReleasedAfterLongAtRef.current = Date.now();
+    }
+    if (!keyHeldRef.current) {
+      firedForHoldRef.current = false;
+    }
+  }, [clearTimer]);
 
   const onPointerLeave = useCallback(() => {
-    clear();
-  }, [clear]);
+    clearTimer();
+    pointerHeldRef.current = false;
+    if (firedForHoldRef.current) {
+      lastReleasedAfterLongAtRef.current = Date.now();
+    }
+    if (!keyHeldRef.current) {
+      firedForHoldRef.current = false;
+    }
+  }, [clearTimer]);
 
   const onPointerCancel = useCallback(() => {
-    clear();
-  }, [clear]);
+    clearTimer();
+    pointerHeldRef.current = false;
+    if (firedForHoldRef.current) {
+      lastReleasedAfterLongAtRef.current = Date.now();
+    }
+    if (!keyHeldRef.current) {
+      firedForHoldRef.current = false;
+    }
+  }, [clearTimer]);
 
   const onKeyDown = useCallback(
     (e: React.KeyboardEvent<T>) => {
-      if (e.key !== 'Enter' && e.keyCode !== 13) return;
+      if (!isOkKey(e)) return;
       e.preventDefault();
-      if (e.repeat || keyHeldRef.current) return;
+      // Ignore OS key repeats AND any duplicate keydown while the hold is active or already fired
+      if (e.repeat || keyHeldRef.current || firedForHoldRef.current) return;
       keyHeldRef.current = true;
+      attachWindowRelease();
       startTimer();
     },
-    [startTimer]
+    [attachWindowRelease, startTimer]
   );
 
   const onKeyUp = useCallback(
     (e: React.KeyboardEvent<T>) => {
-      if (e.key !== 'Enter' && e.keyCode !== 13) return;
+      if (!isOkKey(e)) return;
       e.preventDefault();
-      const firedLong = triggeredRef.current;
+      const hadKeyDown = keyHeldRef.current;
+      const firedLong = firedForHoldRef.current;
+      detachWindowRelease();
+      clearTimer();
       keyHeldRef.current = false;
-      triggeredRef.current = false;
-      clear();
+      if (firedLong) {
+        lastReleasedAfterLongAtRef.current = Date.now();
+      }
+      if (!pointerHeldRef.current) {
+        firedForHoldRef.current = false;
+      }
       lastKeyHandledAtRef.current = Date.now();
-      if (!firedLong) {
-        onActivate();
+      if (hadKeyDown && !firedLong) {
+        onActivateRef.current();
       }
     },
-    [clear, onActivate]
+    [clearTimer, detachWindowRelease]
   );
 
   const onClick = useCallback(
     (e: React.MouseEvent<T>) => {
-      // Suppress synthetic click immediately following Enter keyup or long-press on webOS Chromium 68
-      if (triggeredRef.current || Date.now() - lastKeyHandledAtRef.current < SYNTHETIC_CLICK_GUARD_MS) {
+      const now = Date.now();
+      // Suppress synthetic click immediately following Enter keyup or long-press release (even after an hour hold)
+      if (
+        firedForHoldRef.current ||
+        now - lastKeyHandledAtRef.current < SYNTHETIC_CLICK_GUARD_MS ||
+        now - lastLongPressAtRef.current < SYNTHETIC_CLICK_GUARD_MS ||
+        now - lastReleasedAfterLongAtRef.current < SYNTHETIC_CLICK_GUARD_MS
+      ) {
         e.preventDefault();
         e.stopPropagation();
-        triggeredRef.current = false;
         return;
       }
-      clear();
-      onActivate();
+      clearTimer();
+      onActivateRef.current();
     },
-    [clear, onActivate]
+    [clearTimer]
   );
 
   const onContextMenu = useCallback(
     (e: React.MouseEvent<T>) => {
-      if (!onLongPress) return;
+      if (!onLongPressRef.current) return;
       e.preventDefault();
       e.stopPropagation();
-      clear();
-      triggeredRef.current = false;
-      lastKeyHandledAtRef.current = Date.now();
-      onLongPress();
+      // Guarded: if this hold already triggered via timer/key/contextmenu, ignore completely
+      fireLongPressOnce();
     },
-    [clear, onLongPress]
+    [fireLongPressOnce]
   );
 
   return {

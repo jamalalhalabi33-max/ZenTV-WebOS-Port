@@ -487,10 +487,8 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
         />
 
       {(loading || buffering) && !error && (
-        <div className="pointer-events-none fixed inset-0 flex flex-col items-center justify-center bg-black/30">
-          <div className="zen-icon-chip flex h-[4.5rem] w-[4.5rem] items-center justify-center bg-[#181612]/90">
-            <ZenMatchesIcon className="zen-matches-ball-spin h-[2.375rem] w-[2.375rem] text-[#D4AF37]" />
-          </div>
+        <div className="pointer-events-none fixed bottom-0 left-0 right-0 top-0 flex items-center justify-center">
+          <ZenMatchesIcon className="zen-matches-ball-spin h-[2.375rem] w-[2.375rem] text-[#D4AF37]" />
         </div>
       )}
 
@@ -557,15 +555,18 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
         </div>
       )}
 
-      {/* Top Scrim */}
+      {/* Minimal Top Scrim */}
       <div
-        className={`fixed inset-x-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/90 via-black/55 to-transparent px-[2.5rem] pb-[3rem] pt-[2rem] transition-opacity duration-150 ${
-          controlsVisible ? 'pointer-events-none opacity-100' : 'pointer-events-none opacity-0'
+        className={`fixed left-0 right-0 top-0 z-20 flex items-center justify-between px-[1rem] pb-[2rem] pt-[1rem] transition-opacity duration-150 sm:px-[2.5rem] sm:pb-[2.5rem] sm:pt-[1.5rem] ${
+          controlsVisible && !error ? 'pointer-events-none opacity-100' : 'pointer-events-none opacity-0'
         }`}
+        style={{
+          background: 'linear-gradient(to bottom, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0.45) 60%, rgba(0,0,0,0) 100%)',
+        }}
       >
         <div
-          className={`flex items-center ${
-            controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
+          className={`flex min-w-0 flex-1 items-center pr-[0.5rem] ${
+            controlsVisible && !error ? 'pointer-events-auto' : 'pointer-events-none'
           }`}
         >
           <button
@@ -577,28 +578,18 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
               onClose();
             }}
             aria-label="Back"
-            className="zen-vod-pill flex h-[3rem] items-center px-[1.125rem] text-[0.875rem] font-semibold text-[#F4F1EA] shadow-lg"
+            className="zen-vod-icon-btn flex h-[2.75rem] w-[2.75rem] shrink-0 items-center justify-center text-[#F4F1EA]"
           >
-            <ZenBackIcon className="mr-[0.5rem] h-[1.125rem] w-[1.125rem]" />
-            <span>Back</span>
+            <ZenBackIcon className="h-[1.1875rem] w-[1.1875rem]" />
           </button>
-          <div className="ml-[1rem]">
-            <h1 className="font-arabic text-[1.125rem] font-semibold text-[#F4F1EA]">{title}</h1>
-            <div className="mt-[0.125rem] flex items-center text-[0.78125rem] text-[#9E9B93]">
-              <span className="font-semibold text-[#FF6675]">LIVE</span>
-              {activeServer && (
-                <>
-                  <span className="mx-[0.375rem]" aria-hidden="true">·</span>
-                  <span>{activeServer.name}</span>
-                </>
-              )}
-            </div>
-          </div>
+          <h1 className="font-arabic ml-[0.75rem] min-w-0 flex-1 truncate font-display text-[1rem] font-semibold text-[#F4F1EA] sm:ml-[1rem] sm:text-[1.125rem]">
+            {title}
+          </h1>
         </div>
 
         <div
-          className={`flex items-center ${
-            controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
+          className={`flex shrink-0 items-center ${
+            controlsVisible && !error ? 'pointer-events-auto' : 'pointer-events-none'
           }`}
         >
           {servers.length > 1 && (
@@ -611,13 +602,14 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
                   setServerMenuOpen((o) => !o);
                   scheduleHideControls();
                 }}
-                className="zen-vod-pill flex h-[3rem] items-center px-[1rem] text-[0.84375rem] font-medium text-[#F4F1EA]"
+                aria-label={activeServer?.name || 'Servers'}
+                className="zen-vod-pill flex h-[2.75rem] items-center px-[0.875rem] text-[0.8125rem] font-medium text-[#F4F1EA]"
               >
-                <Server className="mr-[0.5rem] h-[1rem] w-[1rem] text-[#D4AF37]" />
+                <Server className="mr-[0.45rem] h-[1rem] w-[1rem] text-[#D4AF37]" />
                 <span>{activeServer?.name || 'Servers'}</span>
               </button>
               {serverMenuOpen && (
-                <div className="zen-scroll absolute right-0 top-[3.375rem] z-30 max-h-[16rem] min-w-[12rem] rounded-[0.875rem] border border-[#2B2823] bg-[#191714] p-[0.375rem] shadow-2xl">
+                <div className="zen-scroll absolute right-0 top-[3.125rem] z-30 max-h-[16rem] min-w-[12rem] rounded-[0.875rem] border border-[#2B2823] bg-[#191714] p-[0.375rem] shadow-2xl">
                   {servers.map((srv, idx) => (
                     <button
                       key={`${srv.name}-${idx}`}
@@ -648,52 +640,41 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
             type="button"
             data-focusable="true"
             data-focus-scale="subtle"
-            onClick={handleEngineSwap}
-            className="zen-vod-pill ml-[0.625rem] flex h-[3rem] items-center px-[1rem] text-[0.84375rem] font-medium text-[#F4F1EA]"
-          >
-            {activeEngine === 'lg-hardware' ? (
-              <Cpu className="mr-[0.5rem] h-[1rem] w-[1rem] text-[#D4AF37]" />
-            ) : (
-              <Globe className="mr-[0.5rem] h-[1rem] w-[1rem] text-[#D4AF37]" />
-            )}
-            <span>{activeEngine === 'lg-hardware' ? 'LG Hardware' : 'Web Player'}</span>
-          </button>
-          <button
-            type="button"
-            data-focusable="true"
-            data-focus-scale="subtle"
             onClick={() => {
               setMirrorIdx(0);
               setAttemptSeq((n) => n + 1);
             }}
             aria-label="Reload"
-            className="zen-vod-pill ml-[0.625rem] flex h-[3rem] w-[3rem] items-center justify-center text-[#F4F1EA]"
+            className="zen-vod-icon-btn ml-[0.5rem] flex h-[2.75rem] w-[2.75rem] items-center justify-center text-[#F4F1EA]"
           >
-            <ZenRefreshIcon className="h-[1.25rem] w-[1.25rem]" />
+            <ZenRefreshIcon className="h-[1.125rem] w-[1.125rem]" />
           </button>
         </div>
       </div>
 
       {/* Bottom Scrim */}
       <div
-        className={`fixed inset-x-0 bottom-0 z-20 flex items-center justify-between bg-gradient-to-t from-black/92 via-black/60 to-transparent px-[2.5rem] pb-[2rem] pt-[3.5rem] transition-opacity duration-150 ${
-          controlsVisible ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
+        className={`fixed bottom-0 left-0 right-0 z-20 flex items-center justify-between px-[1rem] pb-[1.5rem] pt-[3rem] transition-opacity duration-150 sm:px-[2.5rem] sm:pb-[2rem] sm:pt-[3.5rem] ${
+          controlsVisible && !error ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
         }`}
+        style={{
+          background: 'linear-gradient(to top, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0.52) 60%, rgba(0,0,0,0) 100%)',
+        }}
       >
         <button
           type="button"
           data-focusable="true"
           data-player-primary="true"
           data-focus-scale="subtle"
+          aria-label={isPlaying ? 'Pause' : 'Play'}
           onClick={togglePlay}
-          className="zen-btn-primary flex h-[3rem] items-center px-[1.5rem] text-[0.875rem] font-bold"
+          className="zen-vod-play-btn flex h-[3rem] w-[3rem] items-center justify-center"
         >
           {isPlaying ? (
-            <ZenPauseIcon className="mr-[0.5rem] h-[1.25rem] w-[1.25rem]" />
+            <ZenPauseIcon className="h-[1.25rem] w-[1.25rem]" />
           ) : (
-            <ZenPlayIcon className="mr-[0.5rem] h-[1.25rem] w-[1.25rem]" />
+            <ZenPlayIcon className="h-[1.25rem] w-[1.25rem] translate-x-0.5" />
           )}
-          <span>{isPlaying ? 'Pause' : 'Play'}</span>
         </button>
 
         <button
@@ -702,12 +683,12 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
           data-focus-scale="subtle"
           onClick={toggleMute}
           aria-label={isMuted ? 'Unmute' : 'Mute'}
-          className="zen-vod-pill flex h-[3rem] w-[3rem] items-center justify-center text-[#F4F1EA]"
+          className="zen-vod-icon-btn flex h-[2.75rem] w-[2.75rem] items-center justify-center text-[#F4F1EA]"
         >
           {isMuted ? (
-            <VolumeX className="h-[1.125rem] w-[1.125rem] text-[#E05353]" />
+            <VolumeX className="h-[1.0625rem] w-[1.0625rem] text-[#E05353]" />
           ) : (
-            <Volume2 className="h-[1.125rem] w-[1.125rem]" />
+            <Volume2 className="h-[1.0625rem] w-[1.0625rem]" />
           )}
         </button>
       </div>

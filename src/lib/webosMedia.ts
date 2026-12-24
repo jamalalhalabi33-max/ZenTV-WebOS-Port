@@ -44,13 +44,23 @@ function encodeMediaOption(payload: Record<string, unknown>): string {
   return encodeURIComponent(JSON.stringify(payload));
 }
 
-function detectFileMime(url: string): string {
-  const clean = url.split('?')[0].toLowerCase();
-  if (clean.endsWith('.mkv')) return 'video/x-matroska';
-  if (clean.endsWith('.webm')) return 'video/webm';
-  if (clean.endsWith('.avi')) return 'video/x-msvideo';
-  if (clean.endsWith('.mov')) return 'video/quicktime';
-  if (clean.endsWith('.ts')) return 'video/mp2t';
+function detectExt(raw: string): string {
+  const clean = raw.split('?')[0].split('#')[0].toLowerCase();
+  for (const ext of ['mkv', 'webm', 'avi', 'mov', 'ts']) {
+    if (clean.endsWith(`.${ext}`)) return ext;
+  }
+  const m = raw.match(/[?&](?:stream|file|extension|ext|format)=[^&#]*?\.([a-z0-9]{2,4})(?:[&#]|$)/i);
+  if (m) return m[1].toLowerCase();
+  return '';
+}
+
+function detectFileMime(url: string, upstreamUrl?: string): string {
+  const ext = detectExt(url) || (upstreamUrl ? detectExt(upstreamUrl) : '');
+  if (ext === 'mkv') return 'video/x-matroska';
+  if (ext === 'webm') return 'video/webm';
+  if (ext === 'avi') return 'video/x-msvideo';
+  if (ext === 'mov') return 'video/quicktime';
+  if (ext === 'ts') return 'video/mp2t';
   return 'video/mp4';
 }
 
@@ -130,7 +140,7 @@ export function buildLgMediaSourceCandidates(params: {
     return candidates;
   }
 
-  const fileMime = detectFileMime(upstreamUrl || url);
+  const fileMime = detectFileMime(url, upstreamUrl);
   const fileOpt = encodeMediaOption({
     mediaTransportType: 'URI',
     option: { transmission: { playTime: { start: 0 } } },

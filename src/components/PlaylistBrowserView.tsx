@@ -98,10 +98,6 @@ const M3uChannelCard: React.FC<{
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
       {...handlers}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        onLongPress();
-      }}
       className={`relative flex h-[4.25rem] w-full items-center justify-center rounded-[1.25rem] border px-[0.875rem] py-[0.75rem] text-center ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}

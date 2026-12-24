@@ -295,9 +295,20 @@ export async function fetchOrderedList(params: {
   page?: number;
   search?: string;
   movieId?: string;
-  seasonId?: string;
 }): Promise<{ result: StalkerPageResult; portal: StalkerPortal }> {
   return apiPost('/api/stalker/list', params);
+}
+
+/** Fast bulk category loader: uses get_all_channels (ITV) or parallel server fetching (Movies) */
+export async function fetchAllCategoryList(params: {
+  portal: StalkerPortal;
+  mediaType: StalkerMediaType;
+  categoryId?: string;
+  search?: string;
+  movieId?: string;
+  forceRefresh?: boolean;
+}): Promise<{ result: StalkerPageResult; portal: StalkerPortal; source?: string }> {
+  return apiPost('/api/stalker/list-all', params);
 }
 
 export async function resolveStream(
@@ -326,6 +337,50 @@ export async function resolveStream(
   return info;
 }
 
+/** Dedicated VOD (Movies) resolver with StalkerHek token/keep-alive and HLS mode support */
+export async function resolveVodStream(params: {
+  portal: StalkerPortal;
+  mediaType: StalkerMediaType;
+  cmd: string;
+  directUrl?: string;
+  movieId?: string;
+  seriesNumber?: number;
+  streamId?: string;
+  containerExtension?: string;
+  categoryId?: string;
+  forceFresh?: boolean;
+  hlsMode?: boolean;
+  stalkerhekEnabled?: boolean;
+}): Promise<ResolvedStreamInfo> {
+  const info = await apiPost<ResolvedStreamInfo>('/api/vod/resolve', params);
+  const base = getApiBase();
+  if (!base) return info;
+  return {
+    ...info,
+    playUrl: info.playUrl.startsWith('/') ? `${base}${info.playUrl}` : info.playUrl,
+    subtitleUrl:
+      info.subtitleUrl && info.subtitleUrl.startsWith('/')
+        ? `${base}${info.subtitleUrl}`
+        : info.subtitleUrl,
+    compatUrl:
+      info.compatUrl && info.compatUrl.startsWith('/')
+        ? `${base}${info.compatUrl}`
+        : info.compatUrl,
+  };
+}
+
+export async function destroyVodSession(sessionId: string | undefined): Promise<void> {
+  if (!sessionId) return;
+  try {
+    const base = getApiBase();
+    await fetch(`${base}/api/vod/session/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    });
+  } catch {
+    // Non-fatal cleanup
+  }
+}
+
 export async function destroyProxySession(sessionId: string | undefined): Promise<void> {
   if (!sessionId) return;
   try {
@@ -340,7 +395,8 @@ export async function destroyProxySession(sessionId: string | undefined): Promis
 
 export function getProxiedImageUrl(
   rawUrl: string | null | undefined,
-  portal?: StalkerPortal
+  portal?: StalkerPortal,
+  kind: 'poster' | 'logo' = 'logo'
 ): string | null {
   if (!rawUrl) return null;
   if (rawUrl.startsWith('data:') || rawUrl.startsWith('./')) {
@@ -351,7 +407,8 @@ export function getProxiedImageUrl(
   }
   const base = getApiBase();
   const mac = encodeURIComponent(portal?.macAddress || '00:1A:79:00:00:00');
-  return `${base}/api/stalker/image?url=${encodeURIComponent(rawUrl)}&mac=${mac}`;
+  const kindParam = kind === 'poster' ? '&kind=poster' : '';
+  return `${base}/api/stalker/image?url=${encodeURIComponent(rawUrl)}&mac=${mac}${kindParam}`;
 }
 
 export async function fetchMatches(

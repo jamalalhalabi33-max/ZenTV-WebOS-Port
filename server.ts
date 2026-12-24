@@ -7,8 +7,8 @@ import type { StalkerMediaType, StalkerPortal } from './src/types.ts';
 import {
   assertSafeExternalUrl,
   authenticatePortal,
-  buildPortalHeaders,
   createStreamLink,
+  getAllCategoryItemsFast,
   getCategories,
   getOrderedList,
 } from './server/stalkerEngine.ts';
@@ -20,6 +20,18 @@ import {
   handleMediaProxy,
   handleSubPlaylist,
 } from './server/stalkerhekProxy.ts';
+import {
+  createVodSession,
+  destroyVodSession,
+  getVodStats,
+  handleVodCompatRemux,
+  handleVodHlsPlaylist,
+  handleVodHlsSegment,
+  handleVodMediaProxy,
+  handleVodSubtitleProxy,
+} from './server/vodEngine.ts';
+import { inferVodMediaPath } from './server/vodHelpers.ts';
+import { handleFastStalkerImageProxy } from './server/imageCache.ts';
 import {
   destroyMatchSession,
   fetchTodayMatches,
@@ -69,7 +81,7 @@ function validatePortalBody(raw: unknown): StalkerPortal {
 }
 
 function getMediaType(raw: unknown): StalkerMediaType {
-  if (raw === 'vod' || raw === 'series' || raw === 'itv') return raw;
+  if (raw === 'vod' || raw === 'itv') return raw;
   return 'itv';
 }
 
@@ -78,6 +90,7 @@ app.get('/api/health', (_req, res) => {
     ok: true,
     service: 'ZenTV webOS Proxy',
     ...getStalkerHekStats(),
+    ...getVodStats(),
   });
 });
 
@@ -113,11 +126,29 @@ app.post('/api/stalker/list', async (req, res) => {
       page: Number(req.body?.page || 1),
       search: req.body?.search ? String(req.body.search) : '',
       movieId: req.body?.movieId ? String(req.body.movieId) : undefined,
-      seasonId: req.body?.seasonId ? String(req.body.seasonId) : undefined,
     });
     res.json(data);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to load content list.' });
+  }
+});
+
+// Ultra-fast bulk category loader (uses Stalker get_all_channels for ITV + 10x parallel server batching)
+app.post('/api/stalker/list-all', async (req, res) => {
+  try {
+    const portal = validatePortalBody(req.body?.portal);
+    const mediaType = getMediaType(req.body?.mediaType);
+    const data = await getAllCategoryItemsFast({
+      portal,
+      mediaType,
+      categoryId: req.body?.categoryId ? String(req.body.categoryId) : '*',
+      search: req.body?.search ? String(req.body.search) : '',
+      movieId: req.body?.movieId ? String(req.body.movieId) : undefined,
+      forceRefresh: Boolean(req.body?.forceRefresh),
+    });
+    res.json(data);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to load full category.' });
   }
 });
 
@@ -202,44 +233,93 @@ app.delete('/api/stalkerhek/session/:sessionId', (req, res) => {
   res.json({ ok: removed });
 });
 
-// Lightweight image proxy for portal logos/posters requiring STB headers
-app.get('/api/stalker/image', async (req, res) => {
-  const targetUrl = String(req.query.url || '');
-  if (!targetUrl) {
-    res.status(400).end();
-    return;
-  }
+// Dedicated VOD (Movies) Backend Routes — fully separated from Live TV
+app.post('/api/vod/resolve', async (req, res) => {
   try {
-    await assertSafeExternalUrl(targetUrl);
-    const headers = buildPortalHeaders({
-      macAddress: String(req.query.mac || '00:1A:79:00:00:00'),
-      portalUrl: targetUrl,
-      endpointUrl: null,
-      lastToken: null,
-      stbModel: 'MAG420',
+    const directUrl = req.body?.directUrl ? String(req.body.directUrl).trim() : '';
+    const portal = directUrl
+      ? ((req.body?.portal || {
+          id: 'direct',
+          name: 'Direct',
+          portalUrl: '',
+          macAddress: '00:1A:79:00:00:00',
+        }) as ReturnType<typeof validatePortalBody>)
+      : validatePortalBody(req.body?.portal);
+    const mediaType = 'vod';
+    const cmd = String(req.body?.cmd || '').trim();
+    const movieId = req.body?.movieId ? String(req.body.movieId) : undefined;
+    const seriesNumber = req.body?.seriesNumber ? Number(req.body.seriesNumber) : undefined;
+    const streamId = req.body?.streamId ? String(req.body.streamId) : undefined;
+    const containerExtension = req.body?.containerExtension
+      ? String(req.body.containerExtension)
+      : undefined;
+    const categoryId = req.body?.categoryId ? String(req.body.categoryId) : undefined;
+
+    if (!directUrl && !cmd && !movieId) {
+      res.status(400).json({ error: 'Missing VOD command or movie ID.' });
+      return;
+    }
+
+    const hlsMode = req.body?.hlsMode !== false;
+    const stalkerhekEnabled = req.body?.stalkerhekEnabled !== false;
+
+    const session = await createVodSession({
+      portal,
+      mediaType,
+      cmd,
+      directUrl: directUrl || undefined,
+      movieId,
+      seriesNumber,
+      streamId,
+      containerExtension,
+      categoryId,
+      forceFresh: Boolean(req.body?.forceFresh),
+      hlsMode,
+      stalkerhekEnabled,
     });
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const upstream = await fetch(targetUrl, { headers, signal: controller.signal }).finally(() =>
-      clearTimeout(timer)
+
+    const playPath = inferVodMediaPath(
+      session.id,
+      session.streamKind,
+      session.initialUpstreamUrl,
+      session.containerExtension
     );
-    if (!upstream.ok || !upstream.body) {
-      res.status(404).end();
-      return;
-    }
-    const contentType = upstream.headers.get('content-type') || '';
-    if (!contentType.startsWith('image/')) {
-      res.status(415).end();
-      return;
-    }
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    const stream = Readable.fromWeb(upstream.body as unknown as import('stream/web').ReadableStream);
-    stream.pipe(res);
-  } catch {
-    res.status(502).end();
+
+    res.json({
+      sessionId: session.id,
+      playUrl: playPath,
+      compatUrl: session.streamKind === 'file' ? `/api/vod/stream/${session.id}/compat.mp4` : null,
+      streamKind: session.streamKind,
+      upstreamUrl: session.initialUpstreamUrl,
+      subtitleUrl: session.subtitleUrl
+        ? `/api/vod/stream/${session.id}/subtitle.vtt`
+        : null,
+      usedStalkerhek: session.stalkerhekEnabled,
+      usedHlsMode: session.hlsMode || session.streamKind === 'hls',
+      hlsStrategy: session.hlsStrategy,
+      portalToken: session.portal.lastToken,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to resolve VOD stream.' });
   }
 });
+
+app.get('/api/vod/stream/:sessionId/media', handleVodMediaProxy);
+app.head('/api/vod/stream/:sessionId/media', handleVodMediaProxy);
+app.get('/api/vod/stream/:sessionId/media.:ext', handleVodMediaProxy);
+app.head('/api/vod/stream/:sessionId/media.:ext', handleVodMediaProxy);
+app.get('/api/vod/stream/:sessionId/compat.mp4', handleVodCompatRemux);
+app.get('/api/vod/stream/:sessionId/index.m3u8', (req, res) => handleVodHlsPlaylist(req, res, true));
+app.get('/api/vod/stream/:sessionId/sub', (req, res) => handleVodHlsPlaylist(req, res, false));
+app.get('/api/vod/stream/:sessionId/seg', handleVodHlsSegment);
+app.get('/api/vod/stream/:sessionId/subtitle.vtt', handleVodSubtitleProxy);
+app.delete('/api/vod/session/:sessionId', (req, res) => {
+  const removed = destroyVodSession(String(req.params.sessionId || ''));
+  res.json({ ok: removed });
+});
+
+// High-speed cached image proxy for portal posters & logos (LRU RAM cache, ETag, WebP, CDN downscaling)
+app.get('/api/stalker/image', handleFastStalkerImageProxy);
 
 // Matches API & Referer/Origin HLS Proxy Routes (ZenTV fabor-tv.to/fabor5/ source)
 app.get('/api/matches', async (req, res) => {

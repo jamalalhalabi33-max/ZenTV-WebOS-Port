@@ -1,5 +1,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { LONG_PRESS_TIMEOUT_MS, shouldFireLongPress } from '../hooks/useLongPress';
+import {
+  buildVodSyntheticCmdCandidates,
+  extractVodExtension,
+  inferVodMediaPath,
+  isGenericVodContentType,
+  isPlayPhpUrl,
+  isSmallBoundedRange,
+  isValidResolvedVodUrl,
+  sniffVodMimeFromBytes,
+} from '../../server/vodHelpers';
 import {
   DEFAULT_FAVORITE_COLOR,
   FAVORITE_COLOR_PRESETS,
@@ -19,6 +30,24 @@ import {
   SPRING_APPLE_PILL,
   SPRING_SNAPPY,
 } from './zenMotion';
+import {
+  collectMatchLogoUrls,
+  getLatestDaily2pmCutoffMs,
+  getNextDaily2pmCutoffMs,
+  getNextMatchRefreshDelayMs,
+  shouldClearMatchesFor2pmCutoff,
+} from './matchesSchedule';
+import {
+  clearFailedImageCache,
+  isImageRecentlyFailed,
+  markImageFailed,
+  optimizePosterUrl,
+} from './posterOptimizer';
+import {
+  clampVodSeekTime,
+  formatVodTime,
+  VOD_PLAYER_CONFIG,
+} from './vodConfig';
 
 describe('favoritePalette (1:1 ZenTV FavoriteCategoryPalette)', () => {
   it('exposes exactly 16 named presets plus default', () => {
@@ -151,4 +180,226 @@ describe('zenMotion (1:1 ZenTV ZenMotion.kt damped springs & TV pill timings)', 
     assert.ok(easeOutInterpolator(0.5) > 0.65 && easeOutInterpolator(0.5) < 0.85);
   });
 });
+
+describe('matchesSchedule (2:00 PM daily cleanup & match-time refresh)', () => {
+  it('computes local 2:00 PM cutoff before and after 14:00', () => {
+    const before2pm = new Date(2026, 5, 10, 13, 30, 0, 0).getTime();
+    const expectedPrevDay2pm = new Date(2026, 5, 9, 14, 0, 0, 0).getTime();
+    const expectedSameDay2pm = new Date(2026, 5, 10, 14, 0, 0, 0).getTime();
+    assert.equal(getLatestDaily2pmCutoffMs(before2pm), expectedPrevDay2pm);
+    assert.equal(getNextDaily2pmCutoffMs(before2pm), expectedSameDay2pm);
+
+    const after2pm = new Date(2026, 5, 10, 15, 5, 0, 0).getTime();
+    const expectedNextDay2pm = new Date(2026, 5, 11, 14, 0, 0, 0).getTime();
+    assert.equal(getLatestDaily2pmCutoffMs(after2pm), expectedSameDay2pm);
+    assert.equal(getNextDaily2pmCutoffMs(after2pm), expectedNextDay2pm);
+  });
+
+  it('clears cached matches/team logos only when local 2:00 PM has passed since last cleanup', () => {
+    const day1Cutoff = new Date(2026, 5, 9, 14, 0, 0, 0).getTime();
+    const day2Before2pm = new Date(2026, 5, 10, 13, 59, 0, 0).getTime();
+    const day2After2pm = new Date(2026, 5, 10, 14, 1, 0, 0).getTime();
+    const day2Evening = new Date(2026, 5, 10, 20, 0, 0, 0).getTime();
+    const day2Cutoff = new Date(2026, 5, 10, 14, 0, 0, 0).getTime();
+
+    assert.equal(shouldClearMatchesFor2pmCutoff(null, day2Before2pm), true);
+    assert.equal(shouldClearMatchesFor2pmCutoff(day1Cutoff, day2Before2pm), false);
+    assert.equal(shouldClearMatchesFor2pmCutoff(day1Cutoff, day2After2pm), true);
+    assert.equal(shouldClearMatchesFor2pmCutoff(day2Cutoff, day2Evening), false);
+  });
+
+  it('schedules refresh only for the earliest upcoming match kickoff time', () => {
+    const now = new Date(2026, 5, 10, 15, 0, 0, 0).getTime();
+    const past = now - 60_000;
+    const nextMatch = now + 30 * 60_000;
+    const laterMatch = now + 120 * 60_000;
+
+    const sample = [
+      { id: '1', externalMatchId: '1', homeName: 'A', awayName: 'B', homeLogo: 'https://a/1.png', awayLogo: 'https://a/2.png', rawTimeText: '', startEpochMs: past, localTimeText: '14:59', status: 'live' as const, watchUrl: '' },
+      { id: '2', externalMatchId: '2', homeName: 'C', awayName: 'D', homeLogo: 'https://a/1.png', awayLogo: 'https://a/3.png', rawTimeText: '', startEpochMs: laterMatch, localTimeText: '17:00', status: 'not_started' as const, watchUrl: '' },
+      { id: '3', externalMatchId: '3', homeName: 'E', awayName: 'F', homeLogo: 'https://a/4.png', awayLogo: '', rawTimeText: '', startEpochMs: nextMatch, localTimeText: '15:30', status: 'not_started' as const, watchUrl: '' },
+    ];
+    assert.equal(getNextMatchRefreshDelayMs(sample, now), 30 * 60_000 + 2_500);
+    assert.deepEqual(collectMatchLogoUrls(sample), [
+      'https://a/1.png',
+      'https://a/2.png',
+      'https://a/3.png',
+      'https://a/4.png',
+    ]);
+  });
+});
+
+describe('posterOptimizer (fast poster downscaling & negative cache)', () => {
+  it('downscales oversized TMDB and IMDb/Amazon poster URLs while preserving small/unknown URLs', () => {
+    assert.equal(
+      optimizePosterUrl('https://image.tmdb.org/t/p/original/abc123.jpg', 'poster'),
+      'https://image.tmdb.org/t/p/w342/abc123.jpg'
+    );
+    assert.equal(
+      optimizePosterUrl('https://image.tmdb.org/t/p/w780/abc123.jpg', 'logo'),
+      'https://image.tmdb.org/t/p/w185/abc123.jpg'
+    );
+    assert.equal(
+      optimizePosterUrl('https://m.media-amazon.com/images/M/MV5B_V1_.jpg', 'poster'),
+      'https://m.media-amazon.com/images/M/MV5B_V1_UX342_.jpg'
+    );
+    assert.equal(
+      optimizePosterUrl('https://cdn.example.com/custom-poster.png', 'poster'),
+      'https://cdn.example.com/custom-poster.png'
+    );
+  });
+
+  it('tracks failed URLs for 5 minutes and clears cleanly after expiry', () => {
+    clearFailedImageCache();
+    const t0 = 1_000_000;
+    const url = 'https://cdn.example.com/missing.jpg';
+    assert.equal(isImageRecentlyFailed(url, t0), false);
+    markImageFailed(url, t0);
+    assert.equal(isImageRecentlyFailed(url, t0 + 60_000), true);
+    assert.equal(isImageRecentlyFailed(url, t0 + 6 * 60_000), false);
+  });
+});
+
+describe('vodConfig (isolated VOD player settings & helpers)', () => {
+  it('uses non-low-latency buffering config separate from Live TV', () => {
+    assert.equal(VOD_PLAYER_CONFIG.hlsConfig.lowLatencyMode, false);
+    assert.ok(VOD_PLAYER_CONFIG.hlsConfig.maxBufferLength >= 45);
+    assert.equal(VOD_PLAYER_CONFIG.seekStepSec, 10);
+    assert.equal(VOD_PLAYER_CONFIG.seekAccelStepSec, 30);
+  });
+
+  it('formats VOD timestamps and clamps seeks safely within duration', () => {
+    assert.equal(formatVodTime(0), '00:00');
+    assert.equal(formatVodTime(125), '02:05');
+    assert.equal(formatVodTime(3723), '1:02:03');
+    assert.equal(formatVodTime(-5), '00:00');
+    assert.equal(clampVodSeekTime(-10, 600), 0);
+    assert.equal(clampVodSeekTime(700, 600), 599);
+    assert.equal(clampVodSeekTime(120, 600), 120);
+  });
+});
+
+describe('useLongPress (Android 400ms timeout & one-hold-one-action guard)', () => {
+  it('matches Android ViewConfiguration.DEFAULT_LONG_PRESS_TIMEOUT (400ms)', () => {
+    assert.equal(LONG_PRESS_TIMEOUT_MS, 400);
+  });
+
+  it('never fires more than once while held even after an hour, and blocks rapid duplicate triggers', () => {
+    assert.equal(
+      shouldFireLongPress({ hasCallback: true, firedForHold: false, lastFiredAt: 0, now: 1_000 }),
+      true
+    );
+    // Still holding 1 hour later -> must NOT fire again
+    assert.equal(
+      shouldFireLongPress({
+        hasCallback: true,
+        firedForHold: true,
+        lastFiredAt: 1_000,
+        now: 1_000 + 3_600_000,
+      }),
+      false
+    );
+    // Duplicate contextmenu/event right after timer fired -> must NOT fire again
+    assert.equal(
+      shouldFireLongPress({ hasCallback: true, firedForHold: false, lastFiredAt: 1_000, now: 1_200 }),
+      false
+    );
+    // After release & cooldown -> next fresh press can fire once
+    assert.equal(
+      shouldFireLongPress({ hasCallback: true, firedForHold: false, lastFiredAt: 1_000, now: 2_000 }),
+      true
+    );
+    // Missing callback -> never fires
+    assert.equal(
+      shouldFireLongPress({ hasCallback: false, firedForHold: false, lastFiredAt: 0, now: 2_000 }),
+      false
+    );
+  });
+});
+
+describe('vodHelpers (play/movie.php redirect & extensionless CDN MIME detection)', () => {
+  const samplePlayPhp =
+    'http://main.light-ott.net:80/play/movie.php?mac=00:1A:79:A0:E1:74&stream=2555715.mkv&play_token=MGknyoTEA8&type=movie';
+  const sampleRedirected =
+    'http://50.7.220.82/live/play/TTNsWFUydFJia1JoWjFoWFpEaFRkakJQYjI5TVJXUmxjamxoY1ZKWGFGSkpiMUJ0Y25Ga1ZXOVNNRDA9/2555715';
+
+  it('distinguishes play/movie.php endpoints from post-redirect CDN URLs', () => {
+    assert.equal(isPlayPhpUrl(samplePlayPhp), true);
+    assert.equal(isPlayPhpUrl(sampleRedirected), false);
+  });
+
+  it('extracts .mkv from stream= query param even when redirected URL has no extension', () => {
+    assert.equal(extractVodExtension(sampleRedirected, undefined, samplePlayPhp), 'mkv');
+    assert.equal(inferVodMediaPath('abc123', 'file', samplePlayPhp), '/api/vod/stream/abc123/media.mkv');
+    assert.equal(inferVodMediaPath('abc123', 'hls', samplePlayPhp), '/api/vod/stream/abc123/index.m3u8');
+  });
+
+  it('sniffs real container MIME types from first bytes when CDN sends generic Content-Type', () => {
+    assert.equal(isGenericVodContentType('application/octet-stream'), true);
+    assert.equal(isGenericVodContentType(''), true);
+    assert.equal(isGenericVodContentType('video/mp4'), false);
+
+    // MKV EBML
+    const mkv = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00, 0x6d, 0x61, 0x74, 0x72, 0x6f, 0x73, 0x6b, 0x61]);
+    assert.equal(sniffVodMimeFromBytes(mkv, 'video/mp4'), 'video/x-matroska');
+    // WebM EBML
+    const webm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d]);
+    assert.equal(sniffVodMimeFromBytes(webm, 'video/mp4'), 'video/webm');
+    // MP4 ftyp
+    const mp4 = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+    assert.equal(sniffVodMimeFromBytes(mp4, 'application/octet-stream'), 'video/mp4');
+    // AVI RIFF
+    const avi = Buffer.from('RIFF\x00\x00\x00\x00AVI ', 'latin1');
+    assert.equal(sniffVodMimeFromBytes(avi, 'video/mp4'), 'video/x-msvideo');
+    // HLS
+    assert.equal(sniffVodMimeFromBytes(Buffer.from('#EXTM3U\n#EXT-X-VERSION:3\n'), 'video/mp4'), 'application/vnd.apple.mpegurl');
+    // MPEG-TS
+    const ts = Buffer.alloc(192);
+    ts[0] = 0x47;
+    ts[188] = 0x47;
+    assert.equal(sniffVodMimeFromBytes(ts, 'video/mp4'), 'video/mp2t');
+  });
+
+  it('rejects localhost placeholders and empty play_token/stream URLs in isValidResolvedVodUrl', () => {
+    assert.equal(isValidResolvedVodUrl(samplePlayPhp), true);
+    assert.equal(isValidResolvedVodUrl(sampleRedirected), true);
+    assert.equal(isValidResolvedVodUrl('http://localhost/movie/123'), false);
+    assert.equal(isValidResolvedVodUrl('http://127.0.0.1:8080/live/1.mkv'), false);
+    assert.equal(
+      isValidResolvedVodUrl('http://portal.example.com/play/movie.php?mac=00:1A:79:00:00:01&stream=&play_token=ABC'),
+      false
+    );
+    assert.equal(
+      isValidResolvedVodUrl('http://portal.example.com/play/movie.php?mac=00:1A:79:00:00:01&stream=123.mkv&play_token='),
+      false
+    );
+  });
+
+  it('builds synthetic Stalker /media/file_<id>.mpg and XUI base64 JSON candidates', () => {
+    const cands = buildVodSyntheticCmdCandidates({
+      mediaType: 'vod',
+      idCandidates: ['2555715', 'row_skip', '100_ep_1'],
+      containerExtension: 'mkv',
+    });
+    assert.ok(cands.includes('/media/file_2555715.mpg'));
+    assert.ok(cands.includes('/media/2555715.mpg'));
+    assert.ok(cands.includes('ffrt http://localhost/movie/2555715'));
+    const b64Entry = cands.find((c) => c !== '/media/file_2555715.mpg' && !c.startsWith('/') && !c.startsWith('ffrt '));
+    assert.ok(b64Entry);
+    const parsed = JSON.parse(Buffer.from(b64Entry, 'base64').toString('utf8'));
+    assert.equal(parsed.stream_id, 2555715);
+    assert.equal(parsed.type, 'movie');
+    assert.deepEqual(parsed.target_container, ['mkv']);
+  });
+
+  it('distinguishes small bounded Range probes (<= 2 MB) from open-ended streams', () => {
+    assert.equal(isSmallBoundedRange('bytes=0-65535'), true);
+    assert.equal(isSmallBoundedRange('bytes=1680000-1701000'), true);
+    assert.equal(isSmallBoundedRange('bytes=0-'), false);
+    assert.equal(isSmallBoundedRange('bytes=32768-'), false);
+    assert.equal(isSmallBoundedRange(undefined), false);
+  });
+});
+
+
 

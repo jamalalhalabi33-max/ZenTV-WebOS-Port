@@ -125,13 +125,6 @@ export const ZenStalkerMoviesIcon: React.FC<ZenIconProps> = ({ className = 'h-[1
   </svg>
 );
 
-/** 1:1 TV Shows Section Icon (ic_stalker_shows.xml) */
-export const ZenStalkerShowsIcon: React.FC<ZenIconProps> = ({ className = 'h-[1.875rem] w-[1.875rem]' }) => (
-  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
-    <path d="M3,6c-0.55,0 -1,0.45 -1,1v13c0,1.1 0.9,2 2,2h13c0.55,0 1,-0.45 1,-1s-0.45,-1 -1,-1H5c-0.55,0 -1,-0.45 -1,-1V7c0,-0.55 -0.45,-1 -1,-1zM20,2H8C6.9,2 6,2.9 6,4v12c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2zM12,13.17V6.83c0,-0.4 0.44,-0.64 0.78,-0.43l4.75,3.17c0.3,0.2 0.3,0.65 0,0.85l-4.75,3.17c-0.34,0.22 -0.78,-0.02 -0.78,-0.42z" />
-  </svg>
-);
-
 /** 1:1 Settings Start Screen Tune Icon (ic_tune.xml) */
 export const ZenTuneIcon: React.FC<ZenIconProps> = ({ className = 'h-[1.25rem] w-[1.25rem]' }) => (
   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
@@ -184,6 +177,20 @@ export const ZenFfwd10Icon: React.FC<ZenIconProps> = ({ className = 'h-[1.5rem] 
   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
     <path d="M12.01,5V1.8c0,-0.4 0.48,-0.6 0.77,-0.32l4.26,4.1c0.19,0.18 0.19,0.48 0,0.66l-4.26,4.1c-0.29,0.28 -0.77,0.08 -0.77,-0.32V7c-3.31,0 -6,2.69 -6,6s2.69,6 6,6 6,-2.69 6,-6h2c0,4.42 -3.58,8 -8,8s-8,-3.58 -8,-8 3.58,-8 8,-8z" />
     <path d="M10.45,15.8c-0.41,0 -0.75,-0.34 -0.75,-0.75v-2.7l-0.63,0.42c-0.31,0.21 -0.73,0.12 -0.94,-0.19s-0.12,-0.73 0.19,-0.94l1.55,-1.04c0.22,-0.15 0.51,-0.16 0.74,-0.03 0.24,0.13 0.39,0.38 0.39,0.65v3.83c0,0.41 -0.34,0.75 -0.75,0.75zM14.35,15.9c-1.35,0 -2.15,-1.05 -2.15,-2.7s0.8,-2.7 2.15,-2.7 2.15,1.05 2.15,2.7 -0.8,2.7 -2.15,2.7zM14.35,14.62c0.56,0 0.85,-0.5 0.85,-1.42s-0.29,-1.42 -0.85,-1.42 -0.85,0.5 -0.85,1.42 0.29,1.42 0.85,1.42z" />
+  </svg>
+);
+
+/** 1:1 VOD Audio Track Icon (ic_audio_track.xml) */
+export const ZenAudioTrackIcon: React.FC<ZenIconProps> = ({ className = 'h-[1.125rem] w-[1.125rem]' }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+    <path d="M12,3c-0.55,0 -1,0.45 -1,1v8.26c-0.61,-0.35 -1.34,-0.51 -2.1,-0.4 -1.42,0.2 -2.57,1.34 -2.79,2.76C5.76,16.82 7.46,18.7 9.61,18.7c1.89,0 3.39,-1.52 3.39,-3.4V7h3c1.1,0 2,-0.9 2,-2s-0.9,-2 -2,-2h-4z" />
+  </svg>
+);
+
+/** 1:1 VOD Subtitles Icon (ic_subtitles.xml) */
+export const ZenSubtitlesIcon: React.FC<ZenIconProps> = ({ className = 'h-[1.125rem] w-[1.125rem]' }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+    <path d="M20,4H4c-1.1,0 -2,0.9 -2,2v12c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V6c0,-1.1 -0.9,-2 -2,-2zM5,12h2c0.55,0 1,0.45 1,1s-0.45,1 -1,1H5c-0.55,0 -1,-0.45 -1,-1s0.45,-1 1,-1zM13,18H5c-0.55,0 -1,-0.45 -1,-1s0.45,-1 1,-1h8c0.55,0 1,0.45 1,1s-0.45,1 -1,1zM19,18h-2c-0.55,0 -1,-0.45 -1,-1s0.45,-1 1,-1h2c0.55,0 1,0.45 1,1s-0.45,1 -1,1zM19,14h-8c-0.55,0 -1,-0.45 -1,-1s0.45,-1 1,-1h8c0.55,0 1,0.45 1,1s-0.45,1 -1,1z" />
   </svg>
 );
 

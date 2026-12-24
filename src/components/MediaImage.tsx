@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Tv, Film, Clapperboard } from 'lucide-react';
+import { Tv, Film } from 'lucide-react';
 import type { StalkerMediaType } from '../types';
+import {
+  getCachedLogoSync,
+  resolveAndCacheLogo,
+  type LogoScope,
+} from '../lib/persistentCache';
+import { isImageRecentlyFailed, markImageFailed } from '../lib/posterOptimizer';
+
+export type MediaImageCacheScope = LogoScope | 'poster';
 
 interface MediaImageProps {
   src: string | null | undefined;
@@ -8,6 +16,7 @@ interface MediaImageProps {
   mediaType?: StalkerMediaType;
   className?: string;
   fit?: 'contain' | 'cover';
+  cacheScope?: MediaImageCacheScope;
 }
 
 export const MediaImage: React.FC<MediaImageProps> = React.memo(({
@@ -16,15 +25,57 @@ export const MediaImage: React.FC<MediaImageProps> = React.memo(({
   mediaType = 'itv',
   className = '',
   fit = 'contain',
+  cacheScope = 'channel',
 }) => {
-  const [failed, setFailed] = useState(false);
+  const isPoster = cacheScope === 'poster';
+
+  const [resolvedSrc, setResolvedSrc] = useState<string | null>(() => {
+    if (!src || isImageRecentlyFailed(src)) return null;
+    if (isPoster) return src;
+    return getCachedLogoSync(src, cacheScope) || null;
+  });
+  const [failed, setFailed] = useState(() => Boolean(src && isImageRecentlyFailed(src)));
 
   useEffect(() => {
+    let active = true;
+    if (!src || isImageRecentlyFailed(src)) {
+      setResolvedSrc(null);
+      setFailed(Boolean(src));
+      return;
+    }
     setFailed(false);
-  }, [src]);
 
-  if (!src || failed) {
-    const FallbackIcon = mediaType === 'vod' ? Film : mediaType === 'series' ? Clapperboard : Tv;
+    // Lightweight fast path for VOD/Series posters:
+    // Let the server LRU cache + browser HTTP cache (immutable 7d + ETag) serve compressed images
+    // directly with zero duplicate fetch() and zero IndexedDB base64 bloat.
+    if (isPoster) {
+      setResolvedSrc(src);
+      return;
+    }
+
+    // Persistent IndexedDB path for channel & team logos (single fetch — no duplicate <img> + fetch!)
+    const syncHit = getCachedLogoSync(src, cacheScope);
+    if (syncHit) {
+      setResolvedSrc(syncHit);
+      return;
+    }
+    setResolvedSrc(null);
+    void resolveAndCacheLogo(src, cacheScope).then((dataUrl) => {
+      if (!active) return;
+      if (dataUrl) {
+        setResolvedSrc(dataUrl);
+      } else {
+        // Fallback to direct src once if IndexedDB/blob fetch was skipped (e.g. >2MB or opaque CORS)
+        setResolvedSrc(src);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [src, cacheScope, isPoster]);
+
+  if (!resolvedSrc || failed) {
+    const FallbackIcon = mediaType === 'vod' ? Film : Tv;
     return (
       <div
         className={`flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#23201A] via-[#1A1815] to-[#131210] text-[#7A7872] ${className}`}
@@ -36,12 +87,15 @@ export const MediaImage: React.FC<MediaImageProps> = React.memo(({
 
   return (
     <img
-      src={src}
+      src={resolvedSrc}
       alt={alt}
       referrerPolicy="no-referrer"
-      loading="lazy"
       decoding="async"
-      onError={() => setFailed(true)}
+      draggable={false}
+      onError={() => {
+        if (src) markImageFailed(src);
+        setFailed(true);
+      }}
       className={`h-full w-full ${fit === 'cover' ? 'object-cover' : 'object-contain'} ${className}`}
     />
   );

@@ -26,6 +26,11 @@ import { containsArabic, resolveFavoriteColorPreset } from './lib/favoritePalett
 import { filterAndRank } from './lib/searchMatcher';
 import { buildIosSquirclePath } from './lib/squircle';
 import {
+  clearTeamLogosAndMatchesIfPast2pm,
+  hydrateCachedLogos,
+  prefetchLogos,
+} from './lib/persistentCache';
+import {
   calcFocusPillDurationMs,
   calcSlidingPillDurationMs,
   easeOutInterpolator,
@@ -66,6 +71,7 @@ import { PortalBrowserView } from './components/PortalBrowserView';
 import { SettingsView } from './components/SettingsView';
 import { SourceOptionsModal } from './components/SourceOptionsModal';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
+import { VodPlayerModal } from './components/VodPlayerModal';
 import {
   ZenAddIcon,
   ZenCloseIcon,
@@ -180,7 +186,7 @@ const FavItemCard: React.FC<FavItemCardProps> = React.memo(({ fav, imgUrl, isDef
         <span>{fav.portalName}</span>
         <span className="mx-[0.3rem]" aria-hidden="true">·</span>
         <span>
-          {fav.mediaType === 'itv' ? 'Live' : fav.mediaType === 'vod' ? 'Movie' : 'Show'}
+          {fav.mediaType === 'itv' ? 'Live' : 'Movie'}
         </span>
       </div>
       <span
@@ -741,12 +747,33 @@ export default function App() {
       selector: '[data-nav-active="true"]',
       timeoutMs: 800,
     });
+    // Hydrate persistent caches & enforce daily 2:00 PM local cleanup for matches/team logos on app enter
+    void (async () => {
+      await clearTeamLogosAndMatchesIfPast2pm(Date.now());
+      await Promise.all([hydrateCachedLogos('channel'), hydrateCachedLogos('team')]);
+    })();
     // Delay local proxy service handshake slightly so first frame paints & input stays instant on cold TV boot
     const bootTimer = window.setTimeout(() => {
       void ensureWebOsProxyService();
     }, 120);
     return () => window.clearTimeout(bootTimer);
   }, []);
+
+  // Pre-cache logos for saved favorite channels so Favorites opens instantaneously
+  useEffect(() => {
+    if (favorites.length === 0) return;
+    const urls: string[] = [];
+    for (let i = 0; i < favorites.length; i++) {
+      const f = favorites[i];
+      const raw = f.customLogoUrl !== undefined ? f.customLogoUrl : f.item.logoUrl;
+      const portal = portals.find((p) => p.id === f.portalId);
+      const proxied = getProxiedImageUrl(raw, portal);
+      if (proxied) urls.push(proxied);
+    }
+    if (urls.length > 0) {
+      prefetchLogos(urls, 'channel');
+    }
+  }, [favorites, portals]);
 
   const handleSettingsChange = useCallback((next: AppSettings) => {
     setSettings(next);
@@ -1506,7 +1533,7 @@ export default function App() {
                   <section>
                     <div className="mb-[0.625rem] flex items-center px-[0.125rem]">
                       <h2 className="font-display shrink-0 text-[0.75rem] font-bold tracking-[0.04em] text-[#9E9B93]">
-                        Channels, Movies &amp; Shows
+                        Channels &amp; Movies
                       </h2>
                       <span aria-hidden="true" className="ml-[0.75rem] h-[1px] flex-1 bg-[#2C2C2C]" />
                     </div>
@@ -1901,18 +1928,29 @@ export default function App() {
       />
 
       {playback && (
-        <VideoPlayerModal
-          portal={playback.portal}
-          item={playback.item}
-          playlist={playback.playlist}
-          settings={settings}
-          onUpdatePortal={handleSavePortal}
-          onSwitchItem={(nextItem) =>
-            setPlayback((prev) => (prev ? { ...prev, item: nextItem } : null))
-          }
-          onSwitchEngine={handleSwitchEngine}
-          onClose={handleClosePlayer}
-        />
+        playback.item.mediaType === 'itv' ? (
+          <VideoPlayerModal
+            portal={playback.portal}
+            item={playback.item}
+            playlist={playback.playlist}
+            settings={settings}
+            onUpdatePortal={handleSavePortal}
+            onSwitchItem={(nextItem) =>
+              setPlayback((prev) => (prev ? { ...prev, item: nextItem } : null))
+            }
+            onSwitchEngine={handleSwitchEngine}
+            onClose={handleClosePlayer}
+          />
+        ) : (
+          <VodPlayerModal
+            portal={playback.portal}
+            item={playback.item}
+            settings={settings}
+            onUpdatePortal={handleSavePortal}
+            onSwitchEngine={handleSwitchEngine}
+            onClose={handleClosePlayer}
+          />
+        )
       )}
     </div>
   );

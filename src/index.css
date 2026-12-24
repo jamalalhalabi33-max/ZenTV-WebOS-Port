@@ -376,10 +376,57 @@ textarea[data-focusable="true"]:focus {
   border: 1px solid rgba(244, 241, 234, 0.25);
   border-radius: 1.25rem;
 }
+.zen-vod-pill-selected {
+  background-color: rgba(36, 30, 17, 0.88);
+  border: 1.5px solid #D4AF37;
+}
 .zen-vod-pill[data-focused="true"] {
   background-color: rgba(42, 34, 16, 0.92) !important;
   border-color: #FFE27A !important;
   box-shadow: 0 0 0 2px #FFE27A !important;
+}
+
+/* 1:1 bg_vod_icon_btn.xml (oval rest #D6181818 border 1.2dp #5CD4AF37, focused #EB2A2210 border 2.5dp #FFE27A) */
+.zen-vod-icon-btn {
+  background-color: rgba(24, 24, 24, 0.84);
+  border: 1.5px solid rgba(212, 175, 55, 0.36);
+  border-radius: 9999px;
+}
+.zen-vod-icon-btn[data-focused="true"] {
+  background-color: rgba(42, 34, 16, 0.92) !important;
+  border-color: #FFE27A !important;
+  box-shadow: 0 0 0 2.5px #FFE27A, 0 8px 22px rgba(0, 0, 0, 0.55) !important;
+  transform: scale(1.06);
+}
+
+.zen-vod-play-btn {
+  background-color: #D4AF37;
+  border: 2px solid #FFE27A;
+  border-radius: 9999px;
+  color: #121212;
+}
+.zen-vod-play-btn[data-focused="true"] {
+  background-color: #F0CA4D !important;
+  border-color: #FFFFFF !important;
+  color: #121212 !important;
+  box-shadow: 0 0 0 2.5px #FFE27A, 0 10px 26px rgba(0, 0, 0, 0.6) !important;
+  transform: scale(1.06);
+}
+
+/* 1:1 VOD seek scrubber bar focus ring (Chromium 68 safe) */
+.zen-vod-scrubber[data-focused="true"] {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  transform: none !important;
+}
+.zen-vod-scrubber[data-focused="true"] .zen-vod-scrubber-track {
+  height: 0.5rem;
+  box-shadow: 0 0 0 2px rgba(255, 226, 122, 0.45);
+}
+.zen-vod-scrubber[data-focused="true"] .zen-vod-scrubber-thumb {
+  transform: translate(-50%, -50%) scale(1.25);
+  box-shadow: 0 0 0 3px rgba(255, 226, 122, 0.45), 0 4px 12px rgba(0, 0, 0, 0.6);
 }
 
 /* Custom TV scrollbar (subtle Obsidian Gold) */

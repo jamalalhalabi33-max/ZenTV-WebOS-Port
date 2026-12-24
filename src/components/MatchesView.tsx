@@ -19,11 +19,24 @@ import {
 import { findBeinChannelInSchedule } from '../lib/beinMatcher';
 import { resolveBeinChannelTarget } from '../lib/beinResolver';
 import { isBackEvent, recallFocus, rememberFocus, waitAndFocus } from '../lib/dpad';
+import {
+  collectMatchLogoUrls,
+  getNextDaily2pmCutoffMs,
+  getNextMatchRefreshDelayMs,
+} from '../lib/matchesSchedule';
+import {
+  clearTeamLogosAndMatchesIfPast2pm,
+  getCachedLogoSync,
+  getCachedMatches,
+  hydrateCachedLogos,
+  prefetchLogos,
+  resolveAndCacheLogo,
+  saveCachedMatches,
+} from '../lib/persistentCache';
 import { MatchPlayerModal } from './MatchPlayerModal';
 import { ZenCloseIcon, ZenMatchesIcon, ZenRefreshIcon } from './ZenIcons';
 import { ZenMatchesLoading } from './ZenLoading';
 
-const AUTO_REFRESH_MS = 60_000;
 const EARLY_LIVE_WINDOW_MS = 90_000;
 const LIVE_WINDOW_MS = 130 * 60_000;
 
@@ -64,18 +77,41 @@ interface TeamLogoSlotProps {
 
 /** Compact equidistant team crest slot (72dp = 4.5rem) inside flex-1 half */
 const TeamLogoSlot: React.FC<TeamLogoSlotProps> = ({ logoUrl, teamName, ended }) => {
-  const [failed, setFailed] = useState(false);
   const proxied = getMatchLogoUrl(logoUrl);
+  const [resolvedSrc, setResolvedSrc] = useState<string | null>(() => {
+    if (!proxied) return null;
+    return getCachedLogoSync(proxied, 'team') || proxied;
+  });
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    let active = true;
     setFailed(false);
-  }, [logoUrl]);
+    if (!proxied) {
+      setResolvedSrc(null);
+      return;
+    }
+    const cached = getCachedLogoSync(proxied, 'team');
+    if (cached) {
+      setResolvedSrc(cached);
+      return;
+    }
+    setResolvedSrc(proxied);
+    void resolveAndCacheLogo(proxied, 'team').then((dataUrl) => {
+      if (active && dataUrl) {
+        setResolvedSrc(dataUrl);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [proxied]);
 
   return (
     <div className="flex min-w-0 flex-1 items-center justify-center overflow-hidden">
-      {proxied && !failed ? (
+      {resolvedSrc && !failed ? (
         <img
-          src={proxied}
+          src={resolvedSrc}
           alt={teamName}
           onError={() => setFailed(true)}
           draggable={false}
@@ -150,6 +186,14 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
 
   const mountedRef = useRef(true);
   const hasLoadedRef = useRef(false);
+  const matchesRef = useRef<SportMatch[]>([]);
+  const kickoffTimerRef = useRef<number | null>(null);
+  const dailyCutoffTimerRef = useRef<number | null>(null);
+  const sourceMode = settings.matchSourceMode || 'default';
+
+  useEffect(() => {
+    matchesRef.current = matches;
+  }, [matches]);
 
   useEffect(() => {
     onModalActiveChange?.(Boolean(sourcePicker || activePlayback));
@@ -160,12 +204,22 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
       if (!isSilent && !hasLoadedRef.current) setLoading(true);
       if (isSilent) setRefreshing(true);
       try {
-        const data = await fetchMatches(settings.matchSourceMode || 'default');
+        const data = await fetchMatches(sourceMode);
         if (!mountedRef.current) return;
-        setMatches((prev) => preserveKnownKickoffTimes(data.matches || [], prev));
-        setNowMs(Date.now());
+        const freshList = data.matches || [];
+        const mergedList = preserveKnownKickoffTimes(freshList, matchesRef.current);
+        matchesRef.current = mergedList;
+        setMatches(mergedList);
+        const now = Date.now();
+        setNowMs(now);
         setError(null);
         hasLoadedRef.current = true;
+        // Persist matches & only cache brand-new team logo URLs (existing cached logos stay untouched!)
+        await saveCachedMatches(mergedList, sourceMode, now);
+        const logoUrls = collectMatchLogoUrls(mergedList)
+          .map((u) => getMatchLogoUrl(u))
+          .filter((u): u is string => Boolean(u));
+        prefetchLogos(logoUrls, 'team');
       } catch (err) {
         if (!mountedRef.current) return;
         if (!hasLoadedRef.current) {
@@ -178,22 +232,118 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
         }
       }
     },
-    [settings.matchSourceMode]
+    [sourceMode]
   );
 
+  // Initial load: enforce 2:00 PM local cleanup, hydrate cached logos & matches first, fetch only if needed
   useEffect(() => {
     mountedRef.current = true;
-    void loadMatches(false);
+    let cancelled = false;
 
-    const pollId = window.setInterval(() => {
-      void loadMatches(true);
-    }, AUTO_REFRESH_MS);
+    const bootstrapMatches = async () => {
+      const now = Date.now();
+      const clearedFor2pm = await clearTeamLogosAndMatchesIfPast2pm(now);
+      if (cancelled || !mountedRef.current) return;
+
+      await hydrateCachedLogos('team');
+      if (cancelled || !mountedRef.current) return;
+
+      if (!clearedFor2pm) {
+        const cached = await getCachedMatches();
+        if (cancelled || !mountedRef.current) return;
+        if (cached && cached.sourceMode === sourceMode && cached.matches.length > 0) {
+          setMatches(cached.matches);
+          setNowMs(Date.now());
+          setError(null);
+          hasLoadedRef.current = true;
+          setLoading(false);
+          const logoUrls = collectMatchLogoUrls(cached.matches)
+            .map((u) => getMatchLogoUrl(u))
+            .filter((u): u is string => Boolean(u));
+          prefetchLogos(logoUrls, 'team');
+          return;
+        }
+      }
+
+      hasLoadedRef.current = false;
+      await loadMatches(false);
+    };
+
+    void bootstrapMatches();
+
+    // Check 2:00 PM cutoff again whenever the user returns to the app/tab
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      void clearTeamLogosAndMatchesIfPast2pm(Date.now()).then((cleared) => {
+        if (cleared && mountedRef.current) {
+          hasLoadedRef.current = false;
+          setMatches([]);
+          void loadMatches(false);
+        }
+      });
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       mountedRef.current = false;
-      window.clearInterval(pollId);
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (kickoffTimerRef.current) {
+        window.clearTimeout(kickoffTimerRef.current);
+        kickoffTimerRef.current = null;
+      }
+      if (dailyCutoffTimerRef.current) {
+        window.clearTimeout(dailyCutoffTimerRef.current);
+        dailyCutoffTimerRef.current = null;
+      }
     };
-  }, [loadMatches]);
+  }, [loadMatches, sourceMode]);
+
+  // Schedule ONE exact refresh timer for the next upcoming match kickoff time (no blind 60s polling)
+  useEffect(() => {
+    if (kickoffTimerRef.current) {
+      window.clearTimeout(kickoffTimerRef.current);
+      kickoffTimerRef.current = null;
+    }
+    if (!matches.length) return;
+    const delayMs = getNextMatchRefreshDelayMs(matches, Date.now());
+    if (delayMs === null) return;
+    kickoffTimerRef.current = window.setTimeout(() => {
+      kickoffTimerRef.current = null;
+      if (mountedRef.current) {
+        void loadMatches(true);
+      }
+    }, delayMs);
+    return () => {
+      if (kickoffTimerRef.current) {
+        window.clearTimeout(kickoffTimerRef.current);
+        kickoffTimerRef.current = null;
+      }
+    };
+  }, [matches, loadMatches]);
+
+  // Schedule next local 2:00 PM cleanup boundary while app stays open
+  useEffect(() => {
+    const now = Date.now();
+    const next2pm = getNextDaily2pmCutoffMs(now);
+    const delay = Math.min(2_147_483_647, Math.max(1_000, next2pm - now + 1_000));
+    dailyCutoffTimerRef.current = window.setTimeout(() => {
+      dailyCutoffTimerRef.current = null;
+      void clearTeamLogosAndMatchesIfPast2pm(Date.now()).then((cleared) => {
+        if (cleared && mountedRef.current) {
+          hasLoadedRef.current = false;
+          setMatches([]);
+          void loadMatches(false);
+        }
+      });
+    }, delay);
+    return () => {
+      if (dailyCutoffTimerRef.current) {
+        window.clearTimeout(dailyCutoffTimerRef.current);
+        dailyCutoffTimerRef.current = null;
+      }
+    };
+  }, [nowMs, loadMatches]);
 
   // Do not steal D-pad focus from the sidebar when matches finish loading;
   // user presses Right to enter the Matches tab (1:1 Android TV behavior).
