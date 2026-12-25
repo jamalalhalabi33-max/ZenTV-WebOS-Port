@@ -41,12 +41,13 @@ const favCatListCache = new Map<
 
 const FavCatChannelCard: React.FC<{
   item: StalkerMediaItem;
+  imgUrl: string | null;
   isFav: boolean;
   focusKey: string;
   isDefault: boolean;
   onOpen: () => void;
   onLongPress: () => void;
-}> = React.memo(({ item, isFav, focusKey, isDefault, onOpen, onLongPress }) => {
+}> = React.memo(({ item, imgUrl, isFav, focusKey, isDefault, onOpen, onLongPress }) => {
   const handlers = useLongPress(onOpen, onLongPress);
   return (
     <button
@@ -56,11 +57,18 @@ const FavCatChannelCard: React.FC<{
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
       {...handlers}
-      className={`relative flex h-[4.25rem] w-full items-center justify-center rounded-[1.25rem] border px-[0.875rem] py-[0.75rem] text-center ${
+      className={`relative flex h-[4.25rem] w-full items-center rounded-[1.25rem] border px-[0.6875rem] py-[0.5rem] text-left ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
-      <div className="font-arabic line-clamp-2 w-full px-[0.5rem] text-center text-[0.84375rem] font-bold leading-[1.15] text-[#F4F1EA]">
+      <div className="flex h-[2.75rem] w-[2.75rem] shrink-0 items-center justify-center overflow-hidden rounded-[0.625rem] border border-[#2C2C2C] bg-[#141311] p-[0.25rem]">
+        <MediaImage src={imgUrl} alt={item.name} mediaType="itv" fit="contain" cacheScope="channel" />
+      </div>
+      <div
+        className={`font-arabic ml-[0.6875rem] line-clamp-2 min-w-0 flex-1 text-[0.84375rem] font-bold leading-[1.15] text-[#F4F1EA] ${
+          isFav ? 'pr-[1.25rem]' : 'pr-[0.25rem]'
+        }`}
+      >
         {item.name}
       </div>
       {isFav && (
@@ -382,6 +390,7 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
             renderItem={(item, idx) => (
               <FavCatChannelCard
                 item={item}
+                imgUrl={getProxiedImageUrl(item.logoUrl, portal, 'logo')}
                 isFav={favItemKeys.has(`${item.mediaType}|${item.id}`)}
                 focusKey={`favcat-item:${item.id}:${item.seriesNumber || 0}`}
                 isDefault={idx === 0}

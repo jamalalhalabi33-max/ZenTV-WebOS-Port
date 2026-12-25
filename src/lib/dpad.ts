@@ -583,9 +583,107 @@ export function isOkEvent(e: {
   );
 }
 
+export const LONG_PRESS_TAIL_GUARD_MS = 400;
+
+/**
+ * Pure predicate deciding whether an incoming OK/Enter/click event must be ignored
+ * because it is a key repeat or belongs to a long-press hold (or its immediate release tail).
+ */
+export function shouldSuppressOkAction(state: {
+  repeat?: boolean;
+  holdActive: boolean;
+  now: number;
+  lastLongPressAt: number;
+  lastReleasedAt: number;
+  tailGuardMs?: number;
+}): boolean {
+  if (state.repeat) return true;
+  if (state.holdActive) return true;
+  const guard = state.tailGuardMs ?? LONG_PRESS_TAIL_GUARD_MS;
+  if (state.lastLongPressAt > 0 && state.now - state.lastLongPressAt < guard) return true;
+  if (state.lastReleasedAt > 0 && state.now - state.lastReleasedAt < guard) return true;
+  return false;
+}
+
+let globalLongPressHoldActive = false;
+let globalLongPressHoldSource: 'key' | 'pointer' | null = null;
+let globalLastLongPressAt = 0;
+let globalLastLongPressReleasedAt = 0;
+let globalHoldListenersAttached = false;
+
+function releaseGlobalLongPressHold(): void {
+  if (!globalLongPressHoldActive) return;
+  globalLongPressHoldActive = false;
+  globalLongPressHoldSource = null;
+  globalLastLongPressReleasedAt = Date.now();
+}
+
+function ensureGlobalHoldListeners(): void {
+  if (globalHoldListenersAttached || typeof window === 'undefined') return;
+  globalHoldListenersAttached = true;
+  window.addEventListener(
+    'keyup',
+    (ev: KeyboardEvent) => {
+      if (globalLongPressHoldActive && globalLongPressHoldSource === 'key' && isOkEvent(ev)) {
+        releaseGlobalLongPressHold();
+      }
+    },
+    true
+  );
+  window.addEventListener(
+    'pointerup',
+    () => {
+      if (globalLongPressHoldActive && globalLongPressHoldSource === 'pointer') {
+        releaseGlobalLongPressHold();
+      }
+    },
+    true
+  );
+  window.addEventListener(
+    'mouseup',
+    () => {
+      if (globalLongPressHoldActive && globalLongPressHoldSource === 'pointer') {
+        releaseGlobalLongPressHold();
+      }
+    },
+    true
+  );
+  window.addEventListener('blur', () => {
+    releaseGlobalLongPressHold();
+  });
+}
+
+export function markGlobalLongPressFired(source: 'key' | 'pointer', now = Date.now()): void {
+  ensureGlobalHoldListeners();
+  globalLongPressHoldActive = true;
+  globalLongPressHoldSource = source;
+  globalLastLongPressAt = now;
+}
+
+export function notifyGlobalLongPressReleased(source?: 'key' | 'pointer', now = Date.now()): void {
+  if (!globalLongPressHoldActive) {
+    return;
+  }
+  if (!source || globalLongPressHoldSource === source) {
+    globalLongPressHoldActive = false;
+    globalLongPressHoldSource = null;
+    globalLastLongPressReleasedAt = now;
+  }
+}
+
+export function isGlobalLongPressSuppressed(now = Date.now()): boolean {
+  return shouldSuppressOkAction({
+    repeat: false,
+    holdActive: globalLongPressHoldActive,
+    now,
+    lastLongPressAt: globalLastLongPressAt,
+    lastReleasedAt: globalLastLongPressReleasedAt,
+  });
+}
+
 /**
  * Dispatches a synthetic Enter keydown tagged so handleGlobalOkKey never loops recursively,
- * letting useLongPress run its exact 400ms timer + single-release activation flow.
+ * letting useLongPress run its exact hold timer + single-release activation flow.
  */
 function dispatchSyntheticOkKeyDown(el: HTMLElement): void {
   try {
@@ -605,15 +703,29 @@ function dispatchSyntheticOkKeyDown(el: HTMLElement): void {
 
 /**
  * Guarantees LG webOS remote OK activates whatever [data-focusable="true"] element has spatial focus:
+ * - Suppresses key repeats and any OK events belonging to an active/just-released long-press hold
+ *   so long-pressing to open a menu NEVER spam-clicks buttons inside the newly opened menu.
  * - For <input>/<textarea>/<select>: moves real DOM focus onto it so the webOS keyboard opens immediately.
  * - For [data-longpress="true"] controls: keeps useLongPress in full control so both short OK clicks
- *   and 400ms long-presses work reliably even if DOM focus drifted.
+ *   and long-presses work reliably even if DOM focus drifted.
  * - For other <button>/controls: triggers exactly one clean .click().
- * Returns true if the event was handled.
+ * Returns true if the event was handled or suppressed.
  */
 export function handleGlobalOkKey(e: KeyboardEvent): boolean {
   if ((e as unknown as { __zenSynthetic?: boolean }).__zenSynthetic) return false;
-  if (!isOkEvent(e) || e.defaultPrevented || e.repeat) return false;
+  if (!isOkEvent(e) || e.defaultPrevented) return false;
+  if (
+    shouldSuppressOkAction({
+      repeat: e.repeat,
+      holdActive: globalLongPressHoldActive,
+      now: Date.now(),
+      lastLongPressAt: globalLastLongPressAt,
+      lastReleasedAt: globalLastLongPressReleasedAt,
+    })
+  ) {
+    e.preventDefault();
+    return true;
+  }
   const scope = getActiveScopeRoot();
   const targetCandidate =
     e.target instanceof HTMLElement ? e.target.closest<HTMLElement>('[data-focusable="true"]') : null;

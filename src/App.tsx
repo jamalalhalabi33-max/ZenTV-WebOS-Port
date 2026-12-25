@@ -176,7 +176,13 @@ const FavItemCard: React.FC<FavItemCardProps> = React.memo(({ fav, imgUrl, isDef
       className="relative flex min-h-[10.75rem] w-full flex-col items-center justify-center rounded-[1.25rem] border border-[#5C4A21] bg-[#1E1E1E] p-[0.875rem] text-center"
     >
       <div className="flex h-[6.75rem] w-[6.75rem] items-center justify-center overflow-hidden rounded-[0.75rem] bg-[#141311] p-[0.5rem]">
-        <MediaImage src={imgUrl} alt={displayName} mediaType={fav.mediaType} fit="contain" />
+        <MediaImage
+          src={imgUrl}
+          alt={displayName}
+          mediaType={fav.mediaType}
+          fit="contain"
+          cacheScope={fav.mediaType === 'vod' ? 'poster' : 'channel'}
+        />
       </div>
       <div className="font-arabic mt-[0.625rem] line-clamp-2 min-h-[2.4rem] text-center text-[0.875rem] font-bold leading-snug text-[#F4F1EA]">
         {displayName}
@@ -1003,6 +1009,7 @@ export default function App() {
     }
 
     if (closing.origin === 'favorites-cat') {
+      activeNavTabRef.current = 'favorites';
       setActivePortalId(null);
       setActivePlaylistId(null);
       setActiveSection(null);
@@ -1083,12 +1090,19 @@ export default function App() {
           waitAndFocus({ focusKey: prevKey, selector: 'main [data-focus-default="true"]' });
           return;
         }
-        if (activeTab === 'favorites' && activeFavCategory && activeFavCatPortal) {
-          const favCatEvt = new CustomEvent('zentv:favcat-back', { cancelable: true });
-          window.dispatchEvent(favCatEvt);
-          if (favCatEvt.defaultPrevented) return;
-          const prevFavCat = `favcat:${activeFavCategory.id}`;
+        if (activeTab === 'favorites' && activeFavCategoryId) {
+          if (activeFavCategory && activeFavCatPortal) {
+            const favCatEvt = new CustomEvent('zentv:favcat-back', { cancelable: true });
+            window.dispatchEvent(favCatEvt);
+            if (favCatEvt.defaultPrevented) return;
+          }
+          const prevFavCat = `favcat:${activeFavCategoryId}`;
+          activeNavTabRef.current = 'favorites';
+          setActivePortalId(null);
+          setActivePlaylistId(null);
+          setActiveSection(null);
           setActiveFavCategoryId(null);
+          setActiveTab('favorites');
           waitAndFocus({ focusKey: prevFavCat, selector: 'main [data-focus-default="true"]' });
           return;
         }
@@ -1175,7 +1189,7 @@ export default function App() {
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('focusin', onFocusIn);
     };
-  }, [playback, anyAppModalOpen, activePortal, activePlaylist, activeTab, activeFavCategory, activeFavCatPortal]);
+  }, [playback, anyAppModalOpen, activePortal, activePlaylist, activeTab, activeFavCategoryId, activeFavCategory, activeFavCatPortal]);
 
   // Rank sources and favorites with ZenTV SearchMatcher (debounced for zero frame drops)
   const filteredPortals = useMemo(
@@ -1469,6 +1483,11 @@ export default function App() {
             onToggleFavorite={(p, item) => handleToggleFavorite(p, item, 'stalker')}
             onBackToFavorites={() => {
               const prevFavCat = `favcat:${activeFavCategory.id}`;
+              activeNavTabRef.current = 'favorites';
+              setActivePortalId(null);
+              setActivePlaylistId(null);
+              setActiveSection(null);
+              setActiveTab('favorites');
               setActiveFavCategoryId(null);
               waitAndFocus({ focusKey: prevFavCat, selector: 'main [data-focus-default="true"]' });
             }}
@@ -1565,9 +1584,13 @@ export default function App() {
                             key={fav.id}
                             fav={fav}
                             imgUrl={
-                              rawImg && fav.customLogoUrl
+                              rawImg && (rawImg.startsWith('data:') || rawImg.startsWith('./'))
                                 ? rawImg
-                                : getProxiedImageUrl(rawImg, isM3u ? undefined : portal)
+                                : getProxiedImageUrl(
+                                    rawImg,
+                                    isM3u ? undefined : portal,
+                                    fav.mediaType === 'vod' ? 'poster' : 'logo'
+                                  )
                             }
                             isDefault={filteredFavCats.length === 0 && idx === 0}
                             onOpen={() => {

@@ -3,6 +3,7 @@ import {
   getDirectionFromEvent,
   handleGlobalOkKey,
   isBackEvent,
+  isGlobalLongPressSuppressed,
   moveSpatialFocus,
 } from '../lib/dpad';
 
@@ -63,8 +64,20 @@ export const ZenDialog: React.FC<ZenDialogProps> = ({
         moveSpatialFocus(dir);
       }
     };
+    const onClickCapture = (e: MouseEvent) => {
+      // Prevent pointer/mouse release or trailing synthetic clicks from a long-press
+      // from immediately activating a menu button or closing the dialog.
+      if (isGlobalLongPressSuppressed()) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('click', onClickCapture, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('click', onClickCapture, true);
+    };
   }, [open, onClose, disableBackdropClose]);
 
   if (!open) return null;

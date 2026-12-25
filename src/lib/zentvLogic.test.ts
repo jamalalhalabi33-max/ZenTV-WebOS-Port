@@ -5,7 +5,11 @@ import {
   resolveKeyRelease,
   shouldFireLongPress,
 } from '../hooks/useLongPress';
-import { isOkEvent } from './dpad';
+import {
+  isOkEvent,
+  LONG_PRESS_TAIL_GUARD_MS,
+  shouldSuppressOkAction,
+} from './dpad';
 import {
   applyFreshTokenParamsToUrl,
   buildVodSyntheticCmdCandidates,
@@ -289,9 +293,57 @@ describe('vodConfig (isolated VOD player settings & helpers)', () => {
   });
 });
 
-describe('useLongPress (Android 400ms timeout & one-hold-one-action guard)', () => {
-  it('matches Android ViewConfiguration.DEFAULT_LONG_PRESS_TIMEOUT (400ms)', () => {
-    assert.equal(LONG_PRESS_TIMEOUT_MS, 400);
+describe('useLongPress (700ms TV-remote timeout, one-hold-one-action & anti-spam guard)', () => {
+  it('uses a comfortable 700ms hold threshold so firm OK taps never misfire', () => {
+    assert.equal(LONG_PRESS_TIMEOUT_MS, 700);
+  });
+
+  it('suppresses key repeats, active long-press holds, and post-release tail events', () => {
+    assert.equal(LONG_PRESS_TAIL_GUARD_MS, 400);
+    // Repeat keydown while holding OK -> always suppressed
+    assert.equal(
+      shouldSuppressOkAction({
+        repeat: true,
+        holdActive: false,
+        now: 10_000,
+        lastLongPressAt: 0,
+        lastReleasedAt: 0,
+      }),
+      true
+    );
+    // Hold still down even 60s later -> always suppressed
+    assert.equal(
+      shouldSuppressOkAction({
+        repeat: false,
+        holdActive: true,
+        now: 61_000,
+        lastLongPressAt: 1_000,
+        lastReleasedAt: 0,
+      }),
+      true
+    );
+    // Immediately after release (inside 400ms tail guard) -> suppressed
+    assert.equal(
+      shouldSuppressOkAction({
+        repeat: false,
+        holdActive: false,
+        now: 1_250,
+        lastLongPressAt: 1_000,
+        lastReleasedAt: 1_100,
+      }),
+      true
+    );
+    // Fresh deliberate tap after release & cooldown -> allowed
+    assert.equal(
+      shouldSuppressOkAction({
+        repeat: false,
+        holdActive: false,
+        now: 1_700,
+        lastLongPressAt: 1_000,
+        lastReleasedAt: 1_100,
+      }),
+      false
+    );
   });
 
   it('never fires more than once while held even after an hour, and blocks rapid duplicate triggers', () => {

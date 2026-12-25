@@ -16,7 +16,6 @@ import {
   getCachedCategoriesSync,
   getCachedList,
   getCachedListSync,
-  prefetchLogos,
   saveCachedCategories,
   saveCachedList,
 } from '../lib/persistentCache';
@@ -370,9 +369,6 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
           setItems(memCached.items);
           setTotalItems(memCached.totalItems);
           setLoadingItems(false);
-          if (section === 'itv') {
-            prefetchLogos(memCached.items.map((it) => getProxiedImageUrl(it.logoUrl, portal, 'logo')), 'channel');
-          }
           waitAndFocus({ focusKey: recallFocus(itemsScopeKey), selector: '[data-focus-default="true"]' });
           return;
         }
@@ -383,9 +379,6 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
           setItems(persisted.items);
           setTotalItems(persisted.totalItems);
           setLoadingItems(false);
-          if (section === 'itv') {
-            prefetchLogos(persisted.items.map((it) => getProxiedImageUrl(it.logoUrl, portal, 'logo')), 'channel');
-          }
           waitAndFocus({ focusKey: recallFocus(itemsScopeKey), selector: '[data-focus-default="true"]' });
           return;
         }
@@ -426,9 +419,6 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
         if (!trimmedSearch) {
           listCache.set(cacheKey, { items: nextItems, totalItems: finalTotal });
           saveCachedList(cacheKey, nextItems, finalTotal);
-          if (section === 'itv') {
-            prefetchLogos(nextItems.map((it) => getProxiedImageUrl(it.logoUrl, portal, 'logo')), 'channel');
-          }
         }
 
         if (!focusedFirst) {

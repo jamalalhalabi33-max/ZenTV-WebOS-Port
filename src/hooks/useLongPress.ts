@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type React from 'react';
-import { isOkEvent } from '../lib/dpad';
+import {
+  isGlobalLongPressSuppressed,
+  isOkEvent,
+  markGlobalLongPressFired,
+  notifyGlobalLongPressReleased,
+} from '../lib/dpad';
 
 interface LongPressHandlers<T extends HTMLElement> {
   'data-longpress': 'true';
@@ -15,11 +20,11 @@ interface LongPressHandlers<T extends HTMLElement> {
 }
 
 /**
- * Matches Android ViewConfiguration.DEFAULT_LONG_PRESS_TIMEOUT (400ms),
- * which the original ZenTV Android app uses via setOnLongClickListener / KeyEvent.isLongPress.
+ * TV-remote tuned hold duration (700ms): deliberate holds open context menus reliably
+ * while normal or firm OK taps never trigger accidental long-presses.
  */
-export const LONG_PRESS_TIMEOUT_MS = 400;
-const SYNTHETIC_CLICK_GUARD_MS = 450;
+export const LONG_PRESS_TIMEOUT_MS = 700;
+const SYNTHETIC_CLICK_GUARD_MS = 550;
 
 /**
  * Pure state machine for testing one-hold-one-action long-press invariants.
@@ -101,7 +106,7 @@ export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
     };
   }, [clearTimer, detachWindowRelease]);
 
-  const fireLongPressOnce = useCallback((): boolean => {
+  const fireLongPressOnce = useCallback((source: 'key' | 'pointer'): boolean => {
     clearTimer();
     const now = Date.now();
     if (
@@ -117,16 +122,18 @@ export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
     firedForHoldRef.current = true;
     lastLongPressAtRef.current = now;
     lastKeyHandledAtRef.current = now;
+    // Lock global OK/click actions BEFORE opening any menu so held key/pointer never spam-clicks menu items
+    markGlobalLongPressFired(source, now);
     onLongPressRef.current?.();
     return true;
   }, [clearTimer]);
 
-  const startTimer = useCallback(() => {
+  const startTimer = useCallback((source: 'key' | 'pointer') => {
     if (!onLongPressRef.current) return;
     if (firedForHoldRef.current || timerRef.current !== null) return;
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
-      fireLongPressOnce();
+      fireLongPressOnce(source);
     }, LONG_PRESS_TIMEOUT_MS);
   }, [fireLongPressOnce]);
 
@@ -148,6 +155,7 @@ export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
     const now = Date.now();
     if (firedLong) {
       lastReleasedAfterLongAtRef.current = now;
+      notifyGlobalLongPressReleased('key', now);
     }
     const resolution = resolveKeyRelease({
       hadKeyDown,
@@ -175,8 +183,9 @@ export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
     (e: React.PointerEvent<T>) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       if (pointerHeldRef.current || keyHeldRef.current || firedForHoldRef.current) return;
+      if (isGlobalLongPressSuppressed()) return;
       pointerHeldRef.current = true;
-      startTimer();
+      startTimer('pointer');
     },
     [startTimer]
   );
@@ -185,7 +194,9 @@ export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
     clearTimer();
     pointerHeldRef.current = false;
     if (firedForHoldRef.current) {
-      lastReleasedAfterLongAtRef.current = Date.now();
+      const now = Date.now();
+      lastReleasedAfterLongAtRef.current = now;
+      notifyGlobalLongPressReleased('pointer', now);
     }
     if (!keyHeldRef.current) {
       firedForHoldRef.current = false;
@@ -196,7 +207,9 @@ export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
     clearTimer();
     pointerHeldRef.current = false;
     if (firedForHoldRef.current) {
-      lastReleasedAfterLongAtRef.current = Date.now();
+      const now = Date.now();
+      lastReleasedAfterLongAtRef.current = now;
+      notifyGlobalLongPressReleased('pointer', now);
     }
     if (!keyHeldRef.current) {
       firedForHoldRef.current = false;
@@ -207,7 +220,9 @@ export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
     clearTimer();
     pointerHeldRef.current = false;
     if (firedForHoldRef.current) {
-      lastReleasedAfterLongAtRef.current = Date.now();
+      const now = Date.now();
+      lastReleasedAfterLongAtRef.current = now;
+      notifyGlobalLongPressReleased('pointer', now);
     }
     if (!keyHeldRef.current) {
       firedForHoldRef.current = false;
@@ -218,11 +233,11 @@ export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
     (e: React.KeyboardEvent<T>) => {
       if (!isOkEvent(e)) return;
       e.preventDefault();
-      // Ignore OS key repeats AND any duplicate keydown while the hold is active or already fired
-      if (e.repeat || keyHeldRef.current || firedForHoldRef.current) return;
+      // Ignore OS key repeats, active/recent global long-press locks, and duplicate keydowns during a hold
+      if (e.repeat || keyHeldRef.current || firedForHoldRef.current || isGlobalLongPressSuppressed()) return;
       keyHeldRef.current = true;
       attachWindowRelease();
-      startTimer();
+      startTimer('key');
     },
     [attachWindowRelease, startTimer]
   );
@@ -242,6 +257,7 @@ export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
       // Suppress synthetic click immediately following Enter keyup or long-press release (even after an hour hold)
       if (
         firedForHoldRef.current ||
+        isGlobalLongPressSuppressed(now) ||
         now - lastKeyHandledAtRef.current < SYNTHETIC_CLICK_GUARD_MS ||
         now - lastLongPressAtRef.current < SYNTHETIC_CLICK_GUARD_MS ||
         now - lastReleasedAfterLongAtRef.current < SYNTHETIC_CLICK_GUARD_MS
@@ -262,7 +278,7 @@ export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
       e.preventDefault();
       e.stopPropagation();
       // Guarded: if this hold already triggered via timer/key/contextmenu, ignore completely
-      fireLongPressOnce();
+      fireLongPressOnce('pointer');
     },
     [fireLongPressOnce]
   );
