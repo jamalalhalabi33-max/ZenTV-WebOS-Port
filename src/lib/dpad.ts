@@ -492,8 +492,8 @@ export function moveSpatialFocus(direction: DpadDirection): boolean {
 
     let distance =
       direction === 'left' || direction === 'right'
-        ? primary * 1.1 + secondary * (hasOverlap ? 0.35 : 2.6) + Math.abs(dx) * 0.12
-        : primary * 1.1 + secondary * (hasOverlap ? 0.35 : 2.6) + Math.abs(dy) * 0.12;
+        ? primary * (hasOverlap ? 3.2 : 1.1) + secondary * (hasOverlap ? 0.25 : 2.6) + Math.abs(dx) * 0.12
+        : primary * (hasOverlap ? 3.2 : 1.1) + secondary * (hasOverlap ? 0.25 : 2.6) + Math.abs(dy) * 0.12;
 
     // When crossing from Sidebar or Header into a scrolled list/grid, strongly prefer items visible inside the viewport
     const elScroller = findScrollContainer(el);
@@ -585,7 +585,22 @@ export function isOkEvent(e: KeyboardEvent): boolean {
  */
 export function handleGlobalOkKey(e: KeyboardEvent): boolean {
   if (!isOkEvent(e) || e.defaultPrevented || e.repeat) return false;
-  const el = getCurrentFocusedEl();
+  let el = getCurrentFocusedEl();
+  const scope = getActiveScopeRoot();
+  if (el && scope !== document && !scope.contains(el)) {
+    el = null;
+  }
+  if (!el) {
+    const docActive = document.activeElement;
+    if (
+      docActive instanceof HTMLElement &&
+      docActive.getAttribute('data-focusable') === 'true' &&
+      (scope === document || scope.contains(docActive))
+    ) {
+      el = docActive;
+      setSpatialFocus(el, false);
+    }
+  }
   if (!el) return false;
 
   const tag = el.tagName;

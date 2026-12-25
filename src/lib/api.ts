@@ -337,7 +337,7 @@ export async function resolveStream(
   return info;
 }
 
-/** Dedicated VOD (Movies) resolver with StalkerHek token/keep-alive and HLS mode support */
+/** Dedicated VOD (Movies) resolver — completely isolated from Live TV proxy */
 export async function resolveVodStream(params: {
   portal: StalkerPortal;
   mediaType: StalkerMediaType;
@@ -349,8 +349,6 @@ export async function resolveVodStream(params: {
   containerExtension?: string;
   categoryId?: string;
   forceFresh?: boolean;
-  hlsMode?: boolean;
-  stalkerhekEnabled?: boolean;
 }): Promise<ResolvedStreamInfo> {
   const info = await apiPost<ResolvedStreamInfo>('/api/vod/resolve', params);
   const base = getApiBase();

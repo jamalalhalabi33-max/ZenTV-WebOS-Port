@@ -610,7 +610,8 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
       {sourcePicker && (
         <div
           data-focus-scope="modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-[1.25rem]"
+          className="fixed bottom-0 left-0 right-0 top-0 z-50 flex items-center justify-center p-[1.25rem]"
+          style={{ backgroundColor: 'rgba(0, 0, 0, 0.75)' }}
         >
           <div className="zen-dialog-shell w-full max-w-[28.75rem] p-[1.125rem]">
             <div className="mb-[0.875rem] flex items-center justify-between">

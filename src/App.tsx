@@ -1065,9 +1065,8 @@ export default function App() {
         return;
       }
 
-      if (anyAppModalOpen) return;
-
       if (isBackEvent(e)) {
+        if (anyAppModalOpen) return;
         e.preventDefault();
         // If typing in a text input, Back dismisses the on-screen keyboard first while keeping focus on it
         if (isTextInput && target) {

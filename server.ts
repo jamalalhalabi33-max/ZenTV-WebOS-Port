@@ -260,9 +260,6 @@ app.post('/api/vod/resolve', async (req, res) => {
       return;
     }
 
-    const hlsMode = req.body?.hlsMode !== false;
-    const stalkerhekEnabled = req.body?.stalkerhekEnabled !== false;
-
     const session = await createVodSession({
       portal,
       mediaType,
@@ -274,8 +271,6 @@ app.post('/api/vod/resolve', async (req, res) => {
       containerExtension,
       categoryId,
       forceFresh: Boolean(req.body?.forceFresh),
-      hlsMode,
-      stalkerhekEnabled,
     });
 
     const playPath = inferVodMediaPath(
@@ -294,9 +289,9 @@ app.post('/api/vod/resolve', async (req, res) => {
       subtitleUrl: session.subtitleUrl
         ? `/api/vod/stream/${session.id}/subtitle.vtt`
         : null,
-      usedStalkerhek: session.stalkerhekEnabled,
-      usedHlsMode: session.hlsMode || session.streamKind === 'hls',
-      hlsStrategy: session.hlsStrategy,
+      usedStalkerhek: false,
+      usedHlsMode: session.streamKind === 'hls',
+      hlsStrategy: session.streamKind === 'hls' ? 'vod-hls' : 'vod-range-proxy',
       portalToken: session.portal.lastToken,
     });
   } catch (err) {

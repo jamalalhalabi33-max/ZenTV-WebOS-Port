@@ -127,8 +127,8 @@ export const AddPortalModal: React.FC<AddPortalModalProps> = ({
           />
         </div>
 
-        <div className="grid grid-cols-2 gap-[0.75rem]">
-          <div>
+        <div className="flex items-start">
+          <div className="mr-[0.375rem] w-1/2 flex-1">
             <label className="mb-[0.375rem] block text-[0.8125rem] font-bold text-[#9E9B93]">
               MAC Address
             </label>
@@ -141,7 +141,7 @@ export const AddPortalModal: React.FC<AddPortalModalProps> = ({
               className="h-[2.875rem] w-full rounded-[0.625rem] border border-[#3A352D] bg-[#131210] px-[0.875rem] font-mono text-[0.875rem] tracking-wide text-[#F4F1EA] placeholder-[#68655E]"
             />
           </div>
-          <div>
+          <div className="ml-[0.375rem] w-1/2 flex-1">
             <label className="mb-[0.375rem] block text-[0.8125rem] font-bold text-[#9E9B93]">
               Portal Name (Optional)
             </label>

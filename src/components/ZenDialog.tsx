@@ -1,5 +1,10 @@
 import React, { useEffect } from 'react';
-import { isBackEvent } from '../lib/dpad';
+import {
+  getDirectionFromEvent,
+  handleGlobalOkKey,
+  isBackEvent,
+  moveSpatialFocus,
+} from '../lib/dpad';
 
 interface ZenDialogProps {
   open: boolean;
@@ -23,10 +28,39 @@ export const ZenDialog: React.FC<ZenDialogProps> = ({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTextInput =
+        target !== null && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+
       if (isBackEvent(e)) {
         e.preventDefault();
         e.stopPropagation();
+        if (isTextInput && document.activeElement === target && target) {
+          try {
+            target.blur();
+          } catch {
+            // Ignore blur errors on older WebKit/Chromium
+          }
+          target.setAttribute('data-focused', 'true');
+          return;
+        }
         if (!disableBackdropClose) onClose();
+        return;
+      }
+
+      if (handleGlobalOkKey(e)) {
+        e.stopPropagation();
+        return;
+      }
+
+      const dir = getDirectionFromEvent(e);
+      if (dir) {
+        if (isTextInput && document.activeElement === target && (dir === 'left' || dir === 'right')) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        moveSpatialFocus(dir);
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
@@ -38,7 +72,8 @@ export const ZenDialog: React.FC<ZenDialogProps> = ({
   return (
     <div
       data-focus-scope="modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-[1.25rem]"
+      className="fixed bottom-0 left-0 right-0 top-0 z-50 flex items-center justify-center p-[1.25rem]"
+      style={{ backgroundColor: 'rgba(0, 0, 0, 0.75)' }}
       onClick={(e) => {
         if (e.target === e.currentTarget && !disableBackdropClose) {
           onClose();

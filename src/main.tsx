@@ -120,6 +120,17 @@ if (typeof window !== 'undefined') {
     const reason = evt.reason;
     showFatalBootFallback(reason instanceof Error ? reason.message : String(reason || 'Unhandled rejection'));
   });
+  document.addEventListener('webOSRelaunch', () => {
+    try {
+      const palm = (window as unknown as {PalmSystem?: {activate?: () => void}}).PalmSystem;
+      if (palm && typeof palm.activate === 'function') {
+        palm.activate();
+      }
+      window.focus();
+    } catch {
+      // Ignore on non-webOS runtimes
+    }
+  });
 }
 
 const rootEl = document.getElementById('root');

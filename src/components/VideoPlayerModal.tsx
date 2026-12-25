@@ -634,7 +634,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     <div
       ref={containerRef}
       data-focus-scope="modal"
-      className="fixed inset-0 z-50 h-screen w-screen overflow-hidden bg-black text-[#F4F1EA]"
+      className="fixed bottom-0 left-0 right-0 top-0 z-50 h-screen w-screen overflow-hidden bg-black text-[#F4F1EA]"
       onMouseMove={isLive ? undefined : scheduleHideControls}
       onClick={() => {
         const v = videoRef.current;
@@ -649,7 +649,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         ref={videoRef}
         playsInline
         autoPlay
-        className="fixed inset-0 h-screen w-screen bg-black object-contain"
+        className="fixed bottom-0 left-0 right-0 top-0 h-screen w-screen bg-black object-contain"
         onPlay={() => {
           clearStallTimer();
           setIsPlaying(true);
@@ -709,7 +709,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
       {/* Error Overlay */}
       {error && (
-        <div className="fixed bottom-0 left-0 right-0 top-0 z-20 flex items-center justify-center bg-black/80 p-[2rem]">
+        <div
+          className="fixed bottom-0 left-0 right-0 top-0 z-20 flex items-center justify-center p-[2rem]"
+          style={{ backgroundColor: 'rgba(0, 0, 0, 0.8)' }}
+        >
           <div className="zen-dialog-shell w-full max-w-[30rem] p-[1.5rem] text-center">
             <p className="font-display text-[1.125rem] font-bold text-[#D4AF37]">
               Couldn&apos;t play this stream

@@ -12,13 +12,8 @@ import {
   getOrderedList,
   repairPlayEndpointUrl,
   sameRootDomain,
-  sendWatchdogHeartbeat,
 } from './stalkerEngine.ts';
-import {
-  applyFreshTokenParams,
-  buildHlsCandidates,
-  rewriteM3u8Playlist,
-} from './stalkerhekProxy.ts';
+import { rewriteM3u8Playlist } from './stalkerhekProxy.ts';
 import {
   buildVodSyntheticCmdCandidates,
   extractVodExtension,
@@ -67,18 +62,13 @@ export interface VodSession {
   resolvedUpstreamUrl: string | null;
   resolveRedirectPromise: Promise<string | null> | null;
   streamKind: 'file' | 'hls';
-  hlsMode: boolean;
-  stalkerhekEnabled: boolean;
-  hlsStrategy: string;
   subtitleUrl: string | null;
   useOriginalHeaders: boolean;
   headerFallbackTried: boolean;
   lastContentType: string;
   lastTotalLength: number;
   refreshAttempts: number;
-  lastLinkRefreshedAt: number;
   refreshPromise: Promise<boolean> | null;
-  watchdogTimer?: NodeJS.Timeout;
   openStreamSeq: number;
   openStreamSentHeaders: boolean;
   openAbortController: AbortController | null;
@@ -88,20 +78,18 @@ export interface VodSession {
 
 const vodSessions = new Map<string, VodSession>();
 const VOD_SESSION_TTL_MS = 1000 * 60 * 90; // 90 min (movies are long)
-const MAX_REFRESH_ATTEMPTS = 8;
-const MAX_SEAMLESS_RECONNECTS = 40;
-const LINK_REFRESH_COOLDOWN_MS = 2_000;
+const MAX_REFRESH_ATTEMPTS = 6;
+const MAX_SEAMLESS_RECONNECTS = 6;
 const DEFAULT_BROWSER_UA =
   'Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/68.0.3440.106 Safari/537.36 WebAppManager';
 
 const RECOVERABLE_VOD_STATUSES = new Set([401, 403, 404, 410, 456, 458, 461, 462]);
-const TOKEN_EXPIRY_STATUSES = new Set([401, 403, 404, 410, 458, 462]);
+const TOKEN_EXPIRY_STATUSES = new Set([401, 403, 410, 462]);
 
 function cleanupExpiredVodSessions(): void {
   const now = Date.now();
   for (const [id, session] of vodSessions.entries()) {
     if (now - session.lastActivityAt > VOD_SESSION_TTL_MS) {
-      if (session.watchdogTimer) clearInterval(session.watchdogTimer);
       session.openAbortController?.abort();
       vodSessions.delete(id);
     }
@@ -111,7 +99,6 @@ function cleanupExpiredVodSessions(): void {
 export function destroyVodSession(id: string): boolean {
   const session = vodSessions.get(id);
   if (!session) return false;
-  if (session.watchdogTimer) clearInterval(session.watchdogTimer);
   session.openAbortController?.abort();
   vodSessions.delete(id);
   return true;
@@ -493,15 +480,11 @@ export async function createVodSession(params: {
   containerExtension?: string;
   categoryId?: string;
   forceFresh?: boolean;
-  hlsMode?: boolean;
-  stalkerhekEnabled?: boolean;
 }): Promise<VodSession> {
   cleanupExpiredVodSessions();
 
   const directClean = (params.directUrl || '').trim();
   const isDirect = Boolean(directClean && /^https?:\/\//i.test(directClean));
-  const hlsMode = params.hlsMode !== false;
-  const stalkerhekEnabled = !isDirect && params.stalkerhekEnabled !== false;
 
   let resolvedUrl: string;
   let streamKind: 'file' | 'hls';
@@ -547,16 +530,12 @@ export async function createVodSession(params: {
     resolvedUpstreamUrl: null,
     resolveRedirectPromise: null,
     streamKind,
-    hlsMode,
-    stalkerhekEnabled,
-    hlsStrategy: streamKind === 'hls' ? 'vod-hls' : 'vod-range-proxy',
     subtitleUrl,
     useOriginalHeaders: false, // Match VodExoPlayerEngine: try clean browser headers first
     headerFallbackTried: false,
     lastContentType: mimeForVodExtension(inferredExt || 'mp4'),
     lastTotalLength: -1,
     refreshAttempts: 0,
-    lastLinkRefreshedAt: 0,
     refreshPromise: null,
     openStreamSeq: 0,
     openStreamSentHeaders: false,
@@ -565,100 +544,8 @@ export async function createVodSession(params: {
     createdAt: Date.now(),
   };
 
-  // StalkerHek HLS detection for extensionless / ambiguous movie URLs
-  const hasExplicitFileExt = ['mp4', 'mkv', 'avi', 'mov', 'webm'].includes(inferredExt);
-  if (hlsMode && streamKind !== 'hls' && !hasExplicitFileExt) {
-    const hlsHit = await probeVodForHls(session);
-    if (hlsHit) {
-      session.streamKind = 'hls';
-      session.hlsStrategy = hlsHit.strategy;
-      session.initialUpstreamUrl = hlsHit.url;
-      session.resolvedUpstreamUrl = hlsHit.url;
-    }
-  }
-
-  // StalkerHek keep-alive watchdog (prevents portal from killing movie token after 15-30s)
-  if (stalkerhekEnabled && !isDirect) {
-    session.watchdogTimer = setInterval(() => {
-      void sendWatchdogHeartbeat(session.portal, 2).then((status) => {
-        if (status !== null && (status === 401 || status === 403 || status === 458)) {
-          void refreshVodSession(session);
-        }
-      });
-    }, 15_000);
-    session.watchdogTimer.unref?.();
-  }
-
   vodSessions.set(id, session);
   return session;
-}
-
-function isValidM3u8Text(text: string): boolean {
-  const cleaned = text.replace(/^\uFEFF/, '').trimStart();
-  return /^#EXTM3U/i.test(cleaned) || /#EXT-X-TARGETDURATION|#EXT-X-STREAM-INF|#EXTINF:/i.test(cleaned);
-}
-
-async function probeVodForHls(
-  session: VodSession
-): Promise<{ url: string; strategy: string } | null> {
-  const probeUrls = buildHlsCandidates(session.initialUpstreamUrl).slice(0, 4);
-  for (const cand of probeUrls) {
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 5_500);
-    try {
-      const { response, finalUrl, redirected } = await fetchVodWithRedirects(
-        cand.url,
-        'GET',
-        session,
-        undefined,
-        false,
-        ac.signal
-      );
-      if (!response.ok || !response.body) {
-        try {
-          await response.body?.cancel();
-        } catch {
-          // Ignore
-        }
-        continue;
-      }
-      const reader = response.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let total = 0;
-      try {
-        while (total < 1024) {
-          const { done, value } = await reader.read();
-          if (done || !value || !value.byteLength) break;
-          chunks.push(value);
-          total += value.byteLength;
-          const head = Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '').trimStart();
-          if (isValidM3u8Text(head)) {
-            return { url: finalUrl, strategy: `vod-hls:${cand.strategy}` };
-          }
-          // Stop immediately if binary video data (MKV EBML / MP4 ftyp / AVI RIFF / MPEG-TS)
-          const buf = chunks[0];
-          if (
-            (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45) ||
-            (buf.length >= 8 && buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) ||
-            buf[0] === 0x47
-          ) {
-            // Preserve redirected CDN URL so single-use play_token is NOT consumed again!
-            if (cand.strategy === 'original' && (redirected || !isPlayPhpUrl(finalUrl))) {
-              session.resolvedUpstreamUrl = finalUrl;
-            }
-            return null;
-          }
-        }
-      } finally {
-        await reader.cancel().catch(() => {});
-      }
-    } catch {
-      // Try next candidate
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  return null;
 }
 
 function buildEffectiveVodHeaders(session: VodSession, targetUrl: string, rangeHeader?: string): Record<string, string> {
@@ -769,12 +656,6 @@ async function fetchVodWithRedirects(
 async function refreshVodSession(session: VodSession): Promise<boolean> {
   if (session.directOnly) return false;
   if (session.refreshPromise) return session.refreshPromise;
-  if (
-    session.lastLinkRefreshedAt > 0 &&
-    Date.now() - session.lastLinkRefreshedAt < LINK_REFRESH_COOLDOWN_MS
-  ) {
-    return true;
-  }
   if (session.refreshAttempts >= MAX_REFRESH_ATTEMPTS) return false;
   session.refreshAttempts++;
 
@@ -793,9 +674,8 @@ async function refreshVodSession(session: VodSession): Promise<boolean> {
       session.portal = resolved.portal;
       session.initialUpstreamUrl = resolved.url;
       session.resolvedUpstreamUrl = null;
-      if (resolved.streamKind === 'hls') session.streamKind = 'hls';
+      session.streamKind = resolved.streamKind;
       if (resolved.subtitleUrl) session.subtitleUrl = resolved.subtitleUrl;
-      session.lastLinkRefreshedAt = Date.now();
       return true;
     } catch {
       return false;
@@ -1286,17 +1166,7 @@ export async function handleVodCompatRemux(req: Request, res: Response): Promise
 
   if (req.socket?.destroyed || res.writableEnded) return;
 
-  const args: string[] = [
-    '-hide_banner',
-    '-loglevel',
-    'error',
-    '-reconnect',
-    '1',
-    '-reconnect_streamed',
-    '1',
-    '-reconnect_delay_max',
-    '2',
-  ];
+  const args: string[] = ['-hide_banner', '-loglevel', 'error'];
   if (startSec > 0) {
     args.push('-ss', String(startSec));
   }
@@ -1377,37 +1247,28 @@ export async function handleVodHlsPlaylist(req: Request, res: Response, isIndex:
     res.status(404).send('VOD session expired');
     return;
   }
-  const target = isIndex
-    ? (session.resolvedUpstreamUrl || session.initialUpstreamUrl)
-    : String(req.query.url || '');
+  const target = isIndex ? session.initialUpstreamUrl : String(req.query.url || '');
   if (!target) {
     res.status(400).send('Missing playlist url');
     return;
   }
 
   const controller = new AbortController();
-  res.on('close', () => {
-    if (!res.writableEnded) controller.abort();
-  });
-
   try {
-    let { response, finalUrl, redirected } = await fetchVodWithRedirects(
+    let { response, finalUrl } = await fetchVodWithRedirects(
       target,
       'GET',
       session,
       undefined,
-      Boolean(isIndex && session.resolvedUpstreamUrl),
+      false,
       controller.signal
     );
     let text = response.ok ? await response.text() : '';
-
-    if ((!response.ok || !isValidM3u8Text(text)) && (TOKEN_EXPIRY_STATUSES.has(response.status) || !isValidM3u8Text(text))) {
-      // Flip header profile once if rejected with 401/403
-      if ((response.status === 401 || response.status === 403) && !session.headerFallbackTried && !session.directOnly) {
-        session.headerFallbackTried = true;
-        session.useOriginalHeaders = !session.useOriginalHeaders;
-        ({ response, finalUrl, redirected } = await fetchVodWithRedirects(
-          target,
+    if ((!response.ok || !/^#EXTM3U/i.test(text.trim())) && isIndex) {
+      const ok = await refreshVodSession(session);
+      if (ok) {
+        ({ response, finalUrl } = await fetchVodWithRedirects(
+          session.initialUpstreamUrl,
           'GET',
           session,
           undefined,
@@ -1416,59 +1277,20 @@ export async function handleVodHlsPlaylist(req: Request, res: Response, isIndex:
         ));
         text = response.ok ? await response.text() : '';
       }
-
-      if (!response.ok || !isValidM3u8Text(text)) {
-        session.resolvedUpstreamUrl = null;
-        const ok = await refreshVodSession(session);
-        if (ok) {
-          const retryUrl = isIndex
-            ? session.initialUpstreamUrl
-            : applyFreshTokenParams(target, session.initialUpstreamUrl);
-          ({ response, finalUrl, redirected } = await fetchVodWithRedirects(
-            retryUrl,
-            'GET',
-            session,
-            undefined,
-            false,
-            controller.signal
-          ));
-          text = response.ok ? await response.text() : '';
-
-          if (!isIndex && (!response.ok || !isValidM3u8Text(text))) {
-            ({ response, finalUrl, redirected } = await fetchVodWithRedirects(
-              session.initialUpstreamUrl,
-              'GET',
-              session,
-              undefined,
-              false,
-              controller.signal
-            ));
-            text = response.ok ? await response.text() : '';
-          }
-        }
-      }
     }
-
-    if (!response.ok || !isValidM3u8Text(text)) {
+    if (!response.ok || !/^#EXTM3U/i.test(text.trim())) {
       res.status(response.ok ? 502 : response.status).send('Invalid VOD playlist');
       return;
-    }
-
-    session.refreshAttempts = 0;
-    if (isIndex && (redirected || !isPlayPhpUrl(finalUrl))) {
-      session.resolvedUpstreamUrl = finalUrl;
     }
     session.lastActivityAt = Date.now();
     const { sub, seg } = getVodBasePrefix(req, session.id);
     const rewritten = rewriteM3u8Playlist(text, finalUrl, sub, seg);
     res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.status(200).send(rewritten);
   } catch (err) {
-    if (!res.headersSent) {
-      res.status(502).send(err instanceof Error ? err.message : 'VOD HLS error');
-    }
+    res.status(502).send(err instanceof Error ? err.message : 'VOD HLS error');
   }
 }
 
@@ -1483,69 +1305,23 @@ export async function handleVodHlsSegment(req: Request, res: Response): Promise<
     res.status(400).send('Missing segment url');
     return;
   }
-  const reqRange = req.headers.range ? String(req.headers.range) : undefined;
   const controller = new AbortController();
   res.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
-
   try {
-    let { response } = await fetchVodWithRedirects(
+    const { response } = await fetchVodWithRedirects(
       target,
       'GET',
       session,
-      reqRange,
+      req.headers.range ? String(req.headers.range) : undefined,
       true,
       controller.signal
     );
-
-    if (!response.ok && (TOKEN_EXPIRY_STATUSES.has(response.status) || RECOVERABLE_VOD_STATUSES.has(response.status))) {
-      try {
-        await response.body?.cancel();
-      } catch {
-        // Ignore
-      }
-      if ((response.status === 401 || response.status === 403) && !session.headerFallbackTried && !session.directOnly) {
-        session.headerFallbackTried = true;
-        session.useOriginalHeaders = !session.useOriginalHeaders;
-        ({ response } = await fetchVodWithRedirects(
-          target,
-          'GET',
-          session,
-          reqRange,
-          true,
-          controller.signal
-        ));
-      }
-      if (!response.ok) {
-        try {
-          await response.body?.cancel();
-        } catch {
-          // Ignore
-        }
-        session.resolvedUpstreamUrl = null;
-        const refreshed = await refreshVodSession(session);
-        const freshSource = session.resolvedUpstreamUrl || session.initialUpstreamUrl;
-        const retryUrl = applyFreshTokenParams(target, freshSource);
-        if (refreshed || retryUrl !== target) {
-          ({ response } = await fetchVodWithRedirects(
-            retryUrl,
-            'GET',
-            session,
-            reqRange,
-            false,
-            controller.signal
-          ));
-        }
-      }
-    }
-
     if (!response.ok || !response.body) {
-      if (!res.headersSent) res.status(response.status || 502).end();
+      res.status(response.status || 502).end();
       return;
     }
-
-    session.refreshAttempts = 0;
     session.lastActivityAt = Date.now();
     res.status(response.status);
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -1553,20 +1329,7 @@ export async function handleVodHlsSegment(req: Request, res: Response): Promise<
     if (ct) res.setHeader('Content-Type', ct);
     const cl = response.headers.get('content-length');
     if (cl) res.setHeader('Content-Length', cl);
-    const cr = response.headers.get('content-range');
-    if (cr) res.setHeader('Content-Range', cr);
-    const ar = response.headers.get('accept-ranges');
-    if (ar) res.setHeader('Accept-Ranges', ar);
-
-    const nodeStream = Readable.fromWeb(response.body as unknown as import('stream/web').ReadableStream);
-    nodeStream.on('error', () => {
-      if (!res.headersSent) res.status(502).end();
-      else res.destroy();
-    });
-    res.on('close', () => {
-      if (!res.writableEnded) nodeStream.destroy();
-    });
-    nodeStream.pipe(res);
+    Readable.fromWeb(response.body as unknown as import('stream/web').ReadableStream).pipe(res);
   } catch {
     if (!res.headersSent) res.status(502).end();
   }

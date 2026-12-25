@@ -1038,12 +1038,9 @@ export async function createStreamLink(params: {
   return { url: resolvedUrl, portal: activePortal };
 }
 
-export async function sendWatchdogHeartbeat(
-  portal: StalkerPortal,
-  curPlayType: 1 | 2 = 1
-): Promise<number | null> {
+export async function sendWatchdogHeartbeat(portal: StalkerPortal): Promise<number | null> {
   if (!portal.endpointUrl || !portal.lastToken) return null;
-  const url = `${portal.endpointUrl}?action=get_events&event_active_id=0&init=0&type=watchdog&cur_play_type=${curPlayType}&JsHttpRequest=1-xml`;
+  const url = `${portal.endpointUrl}?action=get_events&event_active_id=0&init=0&type=watchdog&cur_play_type=1&JsHttpRequest=1-xml`;
   try {
     await assertSafeExternalUrl(url);
     const controller = new AbortController();

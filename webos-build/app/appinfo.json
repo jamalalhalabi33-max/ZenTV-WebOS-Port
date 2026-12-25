@@ -12,7 +12,7 @@
   "iconColor": "#1C1A17",
   "resolution": "1920x1080",
   "disableBackHistoryAPI": true,
-  "handlesRelaunch": true,
+  "handlesRelaunch": false,
   "requiredACG": [],
   "requiredPermissions": [
     "internet",

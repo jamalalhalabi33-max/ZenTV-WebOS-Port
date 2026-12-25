@@ -43,7 +43,7 @@ export const MatchesSourceModal: React.FC<MatchesSourceModalProps> = ({
   return (
     <ZenDialog open={open} title="Match source" maxWidthClass="max-w-[31rem]" onClose={onClose}>
       <div className="space-y-[0.875rem]">
-        <div className="grid grid-cols-2 gap-[0.625rem]">
+        <div className="flex items-stretch">
           <button
             type="button"
             data-focusable="true"
@@ -54,7 +54,7 @@ export const MatchesSourceModal: React.FC<MatchesSourceModalProps> = ({
               setSelectedMode('default');
               onSave('default', null);
             }}
-            className={`flex min-h-[6rem] flex-col items-start justify-between rounded-[0.6875rem] border p-[0.875rem] text-left transition-colors ${
+            className={`mr-[0.3125rem] flex min-h-[6rem] w-1/2 flex-1 flex-col items-start justify-between rounded-[0.6875rem] border p-[0.875rem] text-left transition-colors ${
               selectedMode === 'default'
                 ? 'border-[#D4AF37] bg-[#2E291C] text-[#D4AF37]'
                 : 'border-[#3A352C] bg-[#22201C] text-[#F4F1EA] hover:border-[#5C4A21]'
@@ -76,7 +76,7 @@ export const MatchesSourceModal: React.FC<MatchesSourceModalProps> = ({
             data-source-opt="bein_ar"
             data-card-variant={selectedMode === 'bein_ar' ? 'gold' : undefined}
             onClick={() => setSelectedMode('bein_ar')}
-            className={`flex min-h-[6rem] flex-col items-start justify-between rounded-[0.6875rem] border p-[0.875rem] text-left transition-colors ${
+            className={`ml-[0.3125rem] flex min-h-[6rem] w-1/2 flex-1 flex-col items-start justify-between rounded-[0.6875rem] border p-[0.875rem] text-left transition-colors ${
               selectedMode === 'bein_ar'
                 ? 'border-[#D4AF37] bg-[#2E291C] text-[#D4AF37]'
                 : 'border-[#3A352C] bg-[#22201C] text-[#F4F1EA] hover:border-[#5C4A21]'

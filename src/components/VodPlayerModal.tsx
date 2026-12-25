@@ -92,7 +92,6 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
   });
   const autoRetriedFreshRef = useRef(false);
   const compatTriedRef = useRef(false);
-  const autoMutedRef = useRef(false);
   const activeInfoRef = useRef<ResolvedStreamInfo | null>(null);
   const lgAdvanceCandidateRef = useRef<(() => boolean) | null>(null);
 
@@ -103,7 +102,6 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
-  const [autoMutedHint, setAutoMutedHint] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [bufferedTime, setBufferedTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -271,9 +269,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
       if (cancelled || myGen !== playbackGenRef.current) return;
 
       compatTriedRef.current = false;
-      autoMutedRef.current = false;
       activeInfoRef.current = null;
-      setAutoMutedHint(false);
       setLoading(true);
       setBuffering(true);
       setError(null);
@@ -390,6 +386,8 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
       };
 
       const tryAutoplayVod = (onPlayFail?: () => boolean) => {
+        video.muted = false;
+        setIsMuted(false);
         const playRes = video.play();
         if (!playRes || typeof playRes.then !== 'function') return;
         playRes
@@ -402,31 +400,12 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
           })
           .catch(() => {
             if (cancelled || myGen !== playbackGenRef.current) return;
-            // Mobile Chrome / Safari blocks unmuted autoplay after async resolve: retry muted
-            autoMutedRef.current = true;
-            setAutoMutedHint(true);
-            video.muted = true;
-            setIsMuted(true);
-            const mutedRes = video.play();
-            if (!mutedRes || typeof mutedRes.then !== 'function') return;
-            mutedRes
-              .then(() => {
-                if (cancelled || myGen !== playbackGenRef.current) return;
-                clearStallTimer();
-                setLoading(false);
-                setBuffering(false);
-                setIsPlaying(true);
-              })
-              .catch(() => {
-                if (cancelled || myGen !== playbackGenRef.current) return;
-                if (onPlayFail && onPlayFail()) return;
-                // Wait for user Play tap cleanly without false stall error
-                clearStallTimer();
-                setLoading(false);
-                setBuffering(false);
-                setIsPlaying(false);
-                setControlsVisible(true);
-              });
+            if (onPlayFail && onPlayFail()) return;
+            clearStallTimer();
+            setLoading(false);
+            setBuffering(false);
+            setIsPlaying(false);
+            setControlsVisible(true);
           });
       };
 
@@ -593,12 +572,6 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) {
-      if (autoMutedRef.current && video.muted) {
-        video.muted = false;
-        setIsMuted(false);
-        autoMutedRef.current = false;
-        setAutoMutedHint(false);
-      }
       const p = video.play();
       if (p && typeof p.catch === 'function') p.catch(() => {});
     } else {
@@ -610,8 +583,6 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
   const toggleMute = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
-    autoMutedRef.current = false;
-    setAutoMutedHint(false);
     video.muted = !video.muted;
     setIsMuted(video.muted);
     scheduleHideControls();
@@ -845,12 +816,6 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
       data-vod-player="true"
       data-focus-scope="modal"
       onClick={() => {
-        if (autoMutedRef.current && videoRef.current && videoRef.current.muted) {
-          videoRef.current.muted = false;
-          setIsMuted(false);
-          autoMutedRef.current = false;
-          setAutoMutedHint(false);
-        }
         if (!trackDialog) scheduleHideControls();
       }}
       onMouseMove={() => {
@@ -965,20 +930,16 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
               setError('Playback stalled while buffering this video. Press Retry to reconnect.');
               setControlsVisible(true);
             }, VOD_PLAYER_CONFIG.stallWatchdogMs);
+            v.muted = false;
+            setIsMuted(false);
             const p = v.play();
             if (p && typeof p.catch === 'function') {
               p.catch(() => {
-                autoMutedRef.current = true;
-                setAutoMutedHint(true);
-                v.muted = true;
-                setIsMuted(true);
-                void v.play().catch(() => {
-                  clearStallTimer();
-                  setLoading(false);
-                  setBuffering(false);
-                  setIsPlaying(false);
-                  setControlsVisible(true);
-                });
+                clearStallTimer();
+                setLoading(false);
+                setBuffering(false);
+                setIsPlaying(false);
+                setControlsVisible(true);
               });
             }
             return;
@@ -1011,31 +972,6 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
       {(loading || buffering) && !error && (
         <div className="pointer-events-none fixed bottom-0 left-0 right-0 top-0 z-10 flex items-center justify-center">
           <ZenInlineDots className="text-[#D4AF37]" />
-        </div>
-      )}
-
-      {/* One-tap unmute chip when mobile browser policy forces muted start */}
-      {autoMutedHint && isMuted && !error && (
-        <div className="pointer-events-none fixed left-0 right-0 top-[4.75rem] z-30 flex justify-center">
-          <button
-            type="button"
-            data-focusable="true"
-            data-focus-scale="subtle"
-            onClick={(e) => {
-              e.stopPropagation();
-              if (videoRef.current) {
-                videoRef.current.muted = false;
-              }
-              setIsMuted(false);
-              autoMutedRef.current = false;
-              setAutoMutedHint(false);
-              scheduleHideControls();
-            }}
-            className="zen-vod-pill pointer-events-auto flex h-[2.25rem] items-center px-[0.875rem] text-[0.78125rem] font-semibold text-[#FFE27A]"
-          >
-            <VolumeX className="mr-[0.45rem] h-[0.9375rem] w-[0.9375rem] text-[#E05353]" />
-            <span>Tap for sound</span>
-          </button>
         </div>
       )}
 

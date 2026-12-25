@@ -429,7 +429,7 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
       <div
         ref={containerRef}
         data-focus-scope="modal"
-        className="fixed inset-0 z-50 h-screen w-screen overflow-hidden bg-black"
+        className="fixed bottom-0 left-0 right-0 top-0 z-50 h-screen w-screen overflow-hidden bg-black"
       >
         <iframe
           src={safeEmbedUrl}
@@ -438,7 +438,7 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
           allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
           allowFullScreen
           referrerPolicy="strict-origin-when-cross-origin"
-          className="fixed inset-0 h-screen w-screen border-0 bg-black"
+          className="fixed bottom-0 left-0 right-0 top-0 h-screen w-screen border-0 bg-black"
         />
       </div>
     );
@@ -448,7 +448,7 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
     <div
       ref={containerRef}
       data-focus-scope="modal"
-      className="fixed inset-0 z-50 h-screen w-screen overflow-hidden bg-black text-[#F4F1EA]"
+      className="fixed bottom-0 left-0 right-0 top-0 z-50 h-screen w-screen overflow-hidden bg-black text-[#F4F1EA]"
       onMouseMove={scheduleHideControls}
       onClick={() => {
         const v = videoRef.current;
@@ -463,7 +463,7 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
           ref={videoRef}
           playsInline
           autoPlay
-          className="fixed inset-0 h-screen w-screen bg-black object-contain"
+          className="fixed bottom-0 left-0 right-0 top-0 h-screen w-screen bg-black object-contain"
           onPlay={() => {
             setIsPlaying(true);
             setBuffering(false);
@@ -493,7 +493,10 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
       )}
 
       {error && (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/80 p-[2rem]">
+        <div
+          className="fixed bottom-0 left-0 right-0 top-0 z-20 flex items-center justify-center p-[2rem]"
+          style={{ backgroundColor: 'rgba(0, 0, 0, 0.8)' }}
+        >
           <div className="zen-dialog-shell w-full max-w-[30rem] p-[1.5rem] text-center">
             <p className="font-display text-[1.125rem] font-semibold text-[#F4F1EA]">{error}</p>
             <div className="mt-[1.25rem] flex flex-wrap items-center justify-center">
