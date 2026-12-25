@@ -4,7 +4,7 @@ export type StalkerItemKind = 'channel' | 'movie';
 
 export type StbModel = 'MAG420' | 'MAG424' | 'MAG322' | 'MAG254' | 'MAG250';
 
-export type PlayerEngine = 'web' | 'lg-hardware';
+export type PlayerEngine = 'web';
 
 export type MatchSourceMode = 'default' | 'bein_ar';
 

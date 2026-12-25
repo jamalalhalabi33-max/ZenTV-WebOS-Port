@@ -568,37 +568,75 @@ export function isBackEvent(e: KeyboardEvent): boolean {
   );
 }
 
-export function isOkEvent(e: KeyboardEvent): boolean {
+export function isOkEvent(e: {
+  key?: string;
+  keyCode?: number;
+  which?: number;
+}): boolean {
+  const code = e.keyCode || e.which || 0;
   return (
     e.key === 'Enter' ||
     e.key === 'OK' ||
     e.key === 'Select' ||
-    e.keyCode === WEBOS_KEYCODES.ENTER
+    code === WEBOS_KEYCODES.ENTER ||
+    code === 23
   );
+}
+
+/**
+ * Dispatches a synthetic Enter keydown tagged so handleGlobalOkKey never loops recursively,
+ * letting useLongPress run its exact 400ms timer + single-release activation flow.
+ */
+function dispatchSyntheticOkKeyDown(el: HTMLElement): void {
+  try {
+    const ev = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(ev, 'keyCode', { value: WEBOS_KEYCODES.ENTER });
+    Object.defineProperty(ev, 'which', { value: WEBOS_KEYCODES.ENTER });
+    (ev as unknown as { __zenSynthetic?: boolean }).__zenSynthetic = true;
+    el.dispatchEvent(ev);
+  } catch {
+    el.click();
+  }
 }
 
 /**
  * Guarantees LG webOS remote OK activates whatever [data-focusable="true"] element has spatial focus:
  * - For <input>/<textarea>/<select>: moves real DOM focus onto it so the webOS keyboard opens immediately.
- * - For <button>/other controls: syncs focus and triggers .click() cleanly when not already handled.
+ * - For [data-longpress="true"] controls: keeps useLongPress in full control so both short OK clicks
+ *   and 400ms long-presses work reliably even if DOM focus drifted.
+ * - For other <button>/controls: triggers exactly one clean .click().
  * Returns true if the event was handled.
  */
 export function handleGlobalOkKey(e: KeyboardEvent): boolean {
+  if ((e as unknown as { __zenSynthetic?: boolean }).__zenSynthetic) return false;
   if (!isOkEvent(e) || e.defaultPrevented || e.repeat) return false;
-  let el = getCurrentFocusedEl();
   const scope = getActiveScopeRoot();
-  if (el && scope !== document && !scope.contains(el)) {
-    el = null;
-  }
-  if (!el) {
-    const docActive = document.activeElement;
-    if (
-      docActive instanceof HTMLElement &&
-      docActive.getAttribute('data-focusable') === 'true' &&
-      (scope === document || scope.contains(docActive))
-    ) {
-      el = docActive;
-      setSpatialFocus(el, false);
+  const targetCandidate =
+    e.target instanceof HTMLElement ? e.target.closest<HTMLElement>('[data-focusable="true"]') : null;
+  const docActiveCandidate =
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement.closest<HTMLElement>('[data-focusable="true"]')
+      : null;
+
+  let el: HTMLElement | null = null;
+  if (targetCandidate && (scope === document || scope.contains(targetCandidate)) && isVisible(targetCandidate)) {
+    el = targetCandidate;
+    if (getCurrentFocusedEl() !== el) setSpatialFocus(el, false);
+  } else if (
+    docActiveCandidate &&
+    (scope === document || scope.contains(docActiveCandidate)) &&
+    isVisible(docActiveCandidate)
+  ) {
+    el = docActiveCandidate;
+    if (getCurrentFocusedEl() !== el) setSpatialFocus(el, false);
+  } else {
+    el = getCurrentFocusedEl();
+    if (el && scope !== document && !scope.contains(el)) {
+      el = null;
     }
   }
   if (!el) return false;
@@ -639,8 +677,8 @@ export function handleGlobalOkKey(e: KeyboardEvent): boolean {
     return false;
   }
 
-  // Non-input controls (e.g. +, Trash, nav items, settings rows, modal buttons)
-  // If already managed by useLongPress, let its own keyDown/keyUp fire when focused
+  // Non-input controls managed by useLongPress: route focus + keydown into useLongPress
+  // so short OK tap AND 400ms long-press both work identically.
   if (el.getAttribute('data-longpress') === 'true') {
     if (document.activeElement !== el) {
       e.preventDefault();
@@ -649,7 +687,7 @@ export function handleGlobalOkKey(e: KeyboardEvent): boolean {
       } catch {
         el.focus();
       }
-      el.click();
+      dispatchSyntheticOkKeyDown(el);
       return true;
     }
     return false;

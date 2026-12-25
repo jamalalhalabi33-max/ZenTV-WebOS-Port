@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type React from 'react';
+import { isOkEvent } from '../lib/dpad';
 
 interface LongPressHandlers<T extends HTMLElement> {
   'data-longpress': 'true';
@@ -20,10 +21,6 @@ interface LongPressHandlers<T extends HTMLElement> {
 export const LONG_PRESS_TIMEOUT_MS = 400;
 const SYNTHETIC_CLICK_GUARD_MS = 450;
 
-function isOkKey(e: KeyboardEvent | React.KeyboardEvent): boolean {
-  return e.key === 'Enter' || e.key === 'OK' || e.key === 'Select' || e.keyCode === 13;
-}
-
 /**
  * Pure state machine for testing one-hold-one-action long-press invariants.
  */
@@ -39,6 +36,21 @@ export function shouldFireLongPress(state: {
   const minGap = state.minGapMs ?? SYNTHETIC_CLICK_GUARD_MS;
   if (state.lastFiredAt > 0 && state.now - state.lastFiredAt < minGap) return false;
   return true;
+}
+
+/**
+ * Pure state helper for keyup release resolution so short OK tap triggers onActivate
+ * EXACTLY ONCE and long-press release NEVER triggers onActivate.
+ */
+export function resolveKeyRelease(state: {
+  hadKeyDown: boolean;
+  firedLong: boolean;
+  pointerHeld: boolean;
+}): { shouldActivate: boolean; nextFiredForHold: boolean } {
+  return {
+    shouldActivate: state.hadKeyDown && !state.firedLong,
+    nextFiredForHold: state.pointerHeld ? state.firedLong : false,
+  };
 }
 
 export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
@@ -118,21 +130,46 @@ export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
     }, LONG_PRESS_TIMEOUT_MS);
   }, [fireLongPressOnce]);
 
+  /**
+   * Atomically resolves a held OK key release so window-capture keyup and React bubble keyup
+   * NEVER clobber each other: short taps always activate ONCE, long-presses never activate.
+   */
+  const finishKeyHold = useCallback(() => {
+    const hadKeyDown = keyHeldRef.current;
+    const firedLong = firedForHoldRef.current;
+    if (!hadKeyDown && !firedLong) {
+      detachWindowRelease();
+      clearTimer();
+      return;
+    }
+    detachWindowRelease();
+    clearTimer();
+    keyHeldRef.current = false;
+    const now = Date.now();
+    if (firedLong) {
+      lastReleasedAfterLongAtRef.current = now;
+    }
+    const resolution = resolveKeyRelease({
+      hadKeyDown,
+      firedLong,
+      pointerHeld: pointerHeldRef.current,
+    });
+    firedForHoldRef.current = resolution.nextFiredForHold;
+    lastKeyHandledAtRef.current = now;
+    if (resolution.shouldActivate) {
+      onActivateRef.current();
+    }
+  }, [clearTimer, detachWindowRelease]);
+
   const attachWindowRelease = useCallback(() => {
     detachWindowRelease();
     const onWindowKeyUp = (ev: KeyboardEvent) => {
-      if (!isOkKey(ev)) return;
-      detachWindowRelease();
-      clearTimer();
-      keyHeldRef.current = false;
-      if (!pointerHeldRef.current) {
-        firedForHoldRef.current = false;
-      }
-      lastKeyHandledAtRef.current = Date.now();
+      if (!isOkEvent(ev)) return;
+      finishKeyHold();
     };
     releaseListenerRef.current = onWindowKeyUp;
     window.addEventListener('keyup', onWindowKeyUp, true);
-  }, [clearTimer, detachWindowRelease]);
+  }, [detachWindowRelease, finishKeyHold]);
 
   const onPointerDown = useCallback(
     (e: React.PointerEvent<T>) => {
@@ -179,7 +216,7 @@ export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
 
   const onKeyDown = useCallback(
     (e: React.KeyboardEvent<T>) => {
-      if (!isOkKey(e)) return;
+      if (!isOkEvent(e)) return;
       e.preventDefault();
       // Ignore OS key repeats AND any duplicate keydown while the hold is active or already fired
       if (e.repeat || keyHeldRef.current || firedForHoldRef.current) return;
@@ -192,25 +229,11 @@ export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
 
   const onKeyUp = useCallback(
     (e: React.KeyboardEvent<T>) => {
-      if (!isOkKey(e)) return;
+      if (!isOkEvent(e)) return;
       e.preventDefault();
-      const hadKeyDown = keyHeldRef.current;
-      const firedLong = firedForHoldRef.current;
-      detachWindowRelease();
-      clearTimer();
-      keyHeldRef.current = false;
-      if (firedLong) {
-        lastReleasedAfterLongAtRef.current = Date.now();
-      }
-      if (!pointerHeldRef.current) {
-        firedForHoldRef.current = false;
-      }
-      lastKeyHandledAtRef.current = Date.now();
-      if (hadKeyDown && !firedLong) {
-        onActivateRef.current();
-      }
+      finishKeyHold();
     },
-    [clearTimer, detachWindowRelease]
+    [finishKeyHold]
   );
 
   const onClick = useCallback(

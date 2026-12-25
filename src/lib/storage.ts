@@ -32,7 +32,7 @@ export function isWebOsRuntime(): boolean {
 
 export function getDefaultSettings(): AppSettings {
   return {
-    playerEngine: isWebOsRuntime() ? 'lg-hardware' : 'web',
+    playerEngine: 'web',
     stalkerhekEnabled: true,
     hlsModeEnabled: true,
     matchSourceMode: 'default',
@@ -54,10 +54,7 @@ export function loadSettings(): AppSettings {
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
     return {
-      playerEngine:
-        parsed.playerEngine === 'lg-hardware' || parsed.playerEngine === 'web'
-          ? parsed.playerEngine
-          : defaults.playerEngine,
+      playerEngine: 'web',
       stalkerhekEnabled:
         typeof parsed.stalkerhekEnabled === 'boolean'
           ? parsed.stalkerhekEnabled

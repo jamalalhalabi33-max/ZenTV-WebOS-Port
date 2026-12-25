@@ -15,10 +15,15 @@ import {
 } from './stalkerEngine.ts';
 import { rewriteM3u8Playlist } from './stalkerhekProxy.ts';
 import {
+  applyFreshTokenParamsToUrl,
   buildVodSyntheticCmdCandidates,
+  computeRangeResumeAction,
+  createGenerationCoalescer,
   extractVodExtension,
   isGenericVodContentType,
   isPlayPhpUrl,
+  isPrematureVodEof,
+  isRecoverableVodStatus,
   isSmallBoundedRange,
   isValidResolvedVodUrl,
   mimeForVodExtension,
@@ -44,7 +49,7 @@ import {
  * - Header profile fallback (clean browser UA <-> original portal STB headers).
  * - Non-destructive first-chunk magic-byte MIME sniffing for extensionless CDN URLs.
  * - On-demand `ffmpeg` fragmented-MP4 compat transmux (`compat.mp4`) for AC3/HEVC/AVI
- *   browser preview fallback without affecting LG Hardware playback.
+ *   browser preview fallback for Web Player playback.
  */
 
 export interface VodSession {
@@ -68,7 +73,7 @@ export interface VodSession {
   lastContentType: string;
   lastTotalLength: number;
   refreshAttempts: number;
-  refreshPromise: Promise<boolean> | null;
+  tokenCoalescer: ReturnType<typeof createGenerationCoalescer>;
   openStreamSeq: number;
   openStreamSentHeaders: boolean;
   openAbortController: AbortController | null;
@@ -79,12 +84,12 @@ export interface VodSession {
 const vodSessions = new Map<string, VodSession>();
 const VOD_SESSION_TTL_MS = 1000 * 60 * 90; // 90 min (movies are long)
 const MAX_REFRESH_ATTEMPTS = 6;
-const MAX_SEAMLESS_RECONNECTS = 6;
+const MAX_SEAMLESS_RECONNECTS = 60;
+const MAX_CONSECUTIVE_EMPTY_RECONNECTS = 5;
 const DEFAULT_BROWSER_UA =
   'Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/68.0.3440.106 Safari/537.36 WebAppManager';
 
-const RECOVERABLE_VOD_STATUSES = new Set([401, 403, 404, 410, 456, 458, 461, 462]);
-const TOKEN_EXPIRY_STATUSES = new Set([401, 403, 410, 462]);
+const TOKEN_EXPIRY_STATUSES = new Set([401, 403, 404, 410, 456, 458, 461, 462]);
 
 function cleanupExpiredVodSessions(): void {
   const now = Date.now();
@@ -536,7 +541,7 @@ export async function createVodSession(params: {
     lastContentType: mimeForVodExtension(inferredExt || 'mp4'),
     lastTotalLength: -1,
     refreshAttempts: 0,
-    refreshPromise: null,
+    tokenCoalescer: createGenerationCoalescer(),
     openStreamSeq: 0,
     openStreamSentHeaders: false,
     openAbortController: null,
@@ -653,13 +658,13 @@ async function fetchVodWithRedirects(
   throw new Error('Too many redirects while loading VOD stream.');
 }
 
-async function refreshVodSession(session: VodSession): Promise<boolean> {
+async function refreshVodSession(session: VodSession, failedGen?: number): Promise<boolean> {
   if (session.directOnly) return false;
-  if (session.refreshPromise) return session.refreshPromise;
-  if (session.refreshAttempts >= MAX_REFRESH_ATTEMPTS) return false;
-  session.refreshAttempts++;
+  const targetGen = failedGen !== undefined ? failedGen : session.tokenCoalescer.getGeneration();
 
-  session.refreshPromise = (async () => {
+  return session.tokenCoalescer.runForDeadGeneration(targetGen, async () => {
+    if (session.refreshAttempts >= MAX_REFRESH_ATTEMPTS) return false;
+    session.refreshAttempts++;
     try {
       const resolved = await resolveVodPlaybackUrl({
         portal: session.portal,
@@ -668,6 +673,7 @@ async function refreshVodSession(session: VodSession): Promise<boolean> {
         movieId: session.movieId,
         seriesNumber: session.seriesNumber,
         streamId: session.streamId,
+        containerExtension: session.containerExtension,
         categoryId: session.categoryId,
         forceNewHandshake: session.refreshAttempts >= 2,
       });
@@ -676,15 +682,12 @@ async function refreshVodSession(session: VodSession): Promise<boolean> {
       session.resolvedUpstreamUrl = null;
       session.streamKind = resolved.streamKind;
       if (resolved.subtitleUrl) session.subtitleUrl = resolved.subtitleUrl;
+      session.refreshAttempts = 0;
       return true;
     } catch {
       return false;
-    } finally {
-      session.refreshPromise = null;
     }
-  })();
-
-  return session.refreshPromise;
+  });
 }
 
 async function openVodUpstreamWithRecovery(
@@ -692,13 +695,22 @@ async function openVodUpstreamWithRecovery(
   method: 'GET' | 'HEAD',
   rangeHeader: string | undefined,
   signal: AbortSignal,
-  ownOpenController: AbortController | null
+  ownOpenController: AbortController | null,
+  forceRefreshBeforeFirst = false
 ): Promise<{ response: globalThis.Response; finalUrl: string } | null> {
   let lastResult: { response: globalThis.Response; finalUrl: string } | null = null;
   let flippedOnCurrentAttempt = false;
+  let didPreRefresh = false;
 
   for (let attempt = 1; attempt <= 6; attempt++) {
     if (signal.aborted) return null;
+
+    if (forceRefreshBeforeFirst && !didPreRefresh && !session.directOnly) {
+      didPreRefresh = true;
+      const deadGen = session.tokenCoalescer.getGeneration();
+      await refreshVodSession(session, deadGen);
+      if (signal.aborted) return null;
+    }
 
     // Coordinate concurrent initial requests so single-use `/play/movie.php` tokens are consumed ONLY once.
     if (!session.resolvedUpstreamUrl && session.resolveRedirectPromise) {
@@ -720,6 +732,7 @@ async function openVodUpstreamWithRecovery(
       }
     };
 
+    const seenGen = session.tokenCoalescer.getGeneration();
     const usingCached = Boolean(session.resolvedUpstreamUrl);
     const targetUrl = session.resolvedUpstreamUrl || session.initialUpstreamUrl;
     let out: { response: globalThis.Response; finalUrl: string; redirected: boolean };
@@ -728,15 +741,15 @@ async function openVodUpstreamWithRecovery(
     } catch {
       clearGate(null);
       if (signal.aborted) return null;
-      if (session.resolvedUpstreamUrl) {
+      if (session.resolvedUpstreamUrl && session.tokenCoalescer.getGeneration() === seenGen) {
         session.resolvedUpstreamUrl = null;
-        await new Promise((r) => setTimeout(r, 80));
+        await new Promise((r) => setTimeout(r, 60));
         continue;
       }
-      const didRefresh = await refreshVodSession(session);
+      const didRefresh = await refreshVodSession(session, seenGen);
       if (didRefresh) continue;
       if (attempt < 6) {
-        await new Promise((r) => setTimeout(r, 150 * attempt));
+        await new Promise((r) => setTimeout(r, 120 * attempt));
         continue;
       }
       return null;
@@ -745,7 +758,7 @@ async function openVodUpstreamWithRecovery(
     const code = out.response.status;
     if ((code >= 200 && code < 300) || code === 416) {
       session.refreshAttempts = 0;
-      // 1:1 VodStreamProxy.kt line 759:
+      // 1:1 VodStreamProxy.kt:
       // Cache post-redirect CDN URL (e.g. http://50.7.220.82/live/play/.../2555715) so seeks
       // NEVER re-hit play/movie.php. Never cache a raw /play/*.php endpoint as resolved.
       if (out.redirected || !isPlayPhpUrl(out.finalUrl)) {
@@ -757,12 +770,17 @@ async function openVodUpstreamWithRecovery(
 
     clearGate(null);
 
-    if (RECOVERABLE_VOD_STATUSES.has(code) || code === 429 || code === 503) {
+    if (isRecoverableVodStatus(code) || code === 429 || code === 503) {
       lastResult = { response: out.response, finalUrl: out.finalUrl };
       try {
         await out.response.body?.cancel();
       } catch {
         // Ignore cancel errors
+      }
+
+      // If another caller already refreshed the token while we were waiting, immediately retry new token
+      if (session.tokenCoalescer.getGeneration() > seenGen) {
+        continue;
       }
 
       // If single-connection server rejected concurrent probe with 462/429/503, free any background open stream
@@ -773,7 +791,7 @@ async function openVodUpstreamWithRecovery(
       ) {
         session.openAbortController.abort();
         session.openAbortController = null;
-        await new Promise((r) => setTimeout(r, 60));
+        await new Promise((r) => setTimeout(r, 50));
         continue;
       }
 
@@ -783,22 +801,22 @@ async function openVodUpstreamWithRecovery(
         flippedOnCurrentAttempt = true;
         session.headerFallbackTried = true;
         session.useOriginalHeaders = !session.useOriginalHeaders;
-        await new Promise((r) => setTimeout(r, 60));
+        await new Promise((r) => setTimeout(r, 50));
         continue;
       }
 
       // Next: drop stale cached CDN redirect URL and re-resolve via play/movie.php
       if (session.resolvedUpstreamUrl) {
         session.resolvedUpstreamUrl = null;
-        await new Promise((r) => setTimeout(r, 100));
+        await new Promise((r) => setTimeout(r, 80));
         continue;
       }
 
-      // Next: request fresh create_link token for expired/462/404/456/458/461 tokens
-      if (TOKEN_EXPIRY_STATUSES.has(code) || RECOVERABLE_VOD_STATUSES.has(code)) {
-        const refreshed = await refreshVodSession(session);
+      // Next: silently refresh token (generation-coalesced) ONLY for dead-token statuses
+      if (TOKEN_EXPIRY_STATUSES.has(code) || isRecoverableVodStatus(code)) {
+        const refreshed = await refreshVodSession(session, seenGen);
         if (refreshed) {
-          await new Promise((r) => setTimeout(r, 120));
+          await new Promise((r) => setTimeout(r, 80));
           continue;
         }
       }
@@ -1019,54 +1037,93 @@ export async function handleVodMediaProxy(req: Request, res: Response): Promise<
     if (
       !clientClosed &&
       !abortController.signal.aborted &&
-      !(expectedTotalBytes > 0 && streamedBytes >= expectedTotalBytes) &&
       canResume &&
-      (readerErrored || expectedTotalBytes > 0)
+      isPrematureVodEof({
+        streamedBytes,
+        startOffset,
+        expectedTotalBytes,
+        knownFileTotal: session.lastTotalLength,
+        streamErrored: readerErrored,
+      })
     ) {
-      // Fall through to reconnect loop below
+      // Fall through to seamless exact-byte reconnect loop below
     } else {
       if (!res.writableEnded) res.end();
       return;
     }
   }
 
-  // Pipe stream with seamless byte-range reconnect if upstream CDN drops mid-movie
+  // Pipe stream with silent exact-byte resume + generation-coalesced token refresh on drop/premature EOF
   let currentResp: globalThis.Response | null = initialReader ? null : initResp;
+  let currentSkipBytes = 0;
   let reconnects = 0;
+  let consecutiveEmpty = 0;
+  let lastLegBytes = streamedBytes;
 
   while (!clientClosed && !abortController.signal.aborted) {
     if (!currentResp || !currentResp.body) {
       if (expectedTotalBytes > 0 && streamedBytes >= expectedTotalBytes) break;
-      if (!canResume || reconnects >= MAX_SEAMLESS_RECONNECTS) break;
+      if (!canResume || reconnects >= MAX_SEAMLESS_RECONNECTS || consecutiveEmpty >= MAX_CONSECUTIVE_EMPTY_RECONNECTS) {
+        break;
+      }
       reconnects++;
       const nextOffset = startOffset + streamedBytes;
+      // Only force a fresh token if the previous reconnect attempt received zero bytes
+      // (indicating the cached CDN URL/token is truly dead, not just a transient network reset).
+      const forceFreshToken = lastLegBytes === 0 && reconnects > 1;
       const retry = await openVodUpstreamWithRecovery(
         session,
         'GET',
         `bytes=${nextOffset}-`,
         abortController.signal,
-        !isBoundedOrHead ? abortController : null
+        !isBoundedOrHead ? abortController : null,
+        forceFreshToken
       );
-      const validStatus = retry && (nextOffset > 0 ? retry.response.status === 206 : retry.response.status === 206 || retry.response.status === 200);
-      if (!validStatus) {
+      if (!retry) {
+        consecutiveEmpty++;
+        lastLegBytes = 0;
+        continue;
+      }
+      const resumeAction = computeRangeResumeAction({
+        nextOffset,
+        upstreamStatus: retry.response.status,
+        contentRange: retry.response.headers.get('content-range'),
+      });
+      if (!resumeAction.valid) {
         try {
-          await retry?.response.body?.cancel();
+          await retry.response.body?.cancel();
         } catch {
           // Ignore
         }
+        consecutiveEmpty++;
+        lastLegBytes = 0;
         break;
       }
       currentResp = retry.response;
+      currentSkipBytes = resumeAction.skipBytes;
     }
 
     const nodeStream = Readable.fromWeb(currentResp.body as unknown as import('stream/web').ReadableStream);
     let streamErrored = false;
+    let bytesThisLeg = 0;
+    let skipRemaining = currentSkipBytes;
 
     await new Promise<void>((resolve) => {
       const onData = (chunk: Buffer) => {
-        streamedBytes += chunk.length;
+        let slice = chunk;
+        if (skipRemaining > 0) {
+          if (slice.length <= skipRemaining) {
+            skipRemaining -= slice.length;
+            return;
+          }
+          slice = slice.subarray(skipRemaining);
+          skipRemaining = 0;
+        }
+        if (slice.length === 0) return;
+        bytesThisLeg += slice.length;
+        streamedBytes += slice.length;
         session.lastActivityAt = Date.now();
-        if (!res.write(chunk)) {
+        if (!res.write(slice)) {
           nodeStream.pause();
           res.once('drain', () => nodeStream.resume());
         }
@@ -1090,10 +1147,31 @@ export async function handleVodMediaProxy(req: Request, res: Response): Promise<
     });
 
     currentResp = null;
+    currentSkipBytes = 0;
+    lastLegBytes = bytesThisLeg;
+    if (bytesThisLeg > 0) {
+      consecutiveEmpty = 0;
+    } else {
+      consecutiveEmpty++;
+    }
+
     if (clientClosed || abortController.signal.aborted) break;
     if (expectedTotalBytes > 0 && streamedBytes >= expectedTotalBytes) break;
-    if (!canResume || (!streamErrored && expectedTotalBytes <= 0)) break;
-    if (reconnects >= MAX_SEAMLESS_RECONNECTS) break;
+    if (
+      !canResume ||
+      !isPrematureVodEof({
+        streamedBytes,
+        startOffset,
+        expectedTotalBytes,
+        knownFileTotal: session.lastTotalLength,
+        streamErrored,
+      })
+    ) {
+      break;
+    }
+    if (reconnects >= MAX_SEAMLESS_RECONNECTS || consecutiveEmpty >= MAX_CONSECUTIVE_EMPTY_RECONNECTS) {
+      break;
+    }
   }
 
   if (!res.writableEnded) {
@@ -1254,6 +1332,7 @@ export async function handleVodHlsPlaylist(req: Request, res: Response, isIndex:
   }
 
   const controller = new AbortController();
+  const seenGen = session.tokenCoalescer.getGeneration();
   try {
     let { response, finalUrl } = await fetchVodWithRedirects(
       target,
@@ -1265,7 +1344,7 @@ export async function handleVodHlsPlaylist(req: Request, res: Response, isIndex:
     );
     let text = response.ok ? await response.text() : '';
     if ((!response.ok || !/^#EXTM3U/i.test(text.trim())) && isIndex) {
-      const ok = await refreshVodSession(session);
+      const ok = await refreshVodSession(session, seenGen);
       if (ok) {
         ({ response, finalUrl } = await fetchVodWithRedirects(
           session.initialUpstreamUrl,
@@ -1305,19 +1384,41 @@ export async function handleVodHlsSegment(req: Request, res: Response): Promise<
     res.status(400).send('Missing segment url');
     return;
   }
+  const rangeHdr = req.headers.range ? String(req.headers.range) : undefined;
   const controller = new AbortController();
   res.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
   try {
-    const { response } = await fetchVodWithRedirects(
+    const seenGen = session.tokenCoalescer.getGeneration();
+    let { response } = await fetchVodWithRedirects(
       target,
       'GET',
       session,
-      req.headers.range ? String(req.headers.range) : undefined,
+      rangeHdr,
       true,
       controller.signal
     );
+    // Silent generation-coalesced token refresh for HLS movie segments on expiry
+    if (!response.ok && isRecoverableVodStatus(response.status) && !controller.signal.aborted) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore
+      }
+      const refreshed = await refreshVodSession(session, seenGen);
+      if (refreshed && !controller.signal.aborted) {
+        const retriedUrl = applyFreshTokenParamsToUrl(target, session.initialUpstreamUrl);
+        ({ response } = await fetchVodWithRedirects(
+          retriedUrl,
+          'GET',
+          session,
+          rangeHdr,
+          false,
+          controller.signal
+        ));
+      }
+    }
     if (!response.ok || !response.body) {
       res.status(response.status || 502).end();
       return;

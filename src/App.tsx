@@ -3,7 +3,6 @@ import type {
   AppSettings,
   FavoriteCategory,
   M3uPlaylist,
-  PlayerEngine,
   StalkerCategory,
   StalkerFavorite,
   StalkerMediaItem,
@@ -984,13 +983,6 @@ export default function App() {
     [portals, showToast]
   );
 
-  const handleSwitchEngine = useCallback(
-    (engine: PlayerEngine) => {
-      handleSettingsChange({ ...settings, playerEngine: engine });
-    },
-    [settings, handleSettingsChange]
-  );
-
   const handleClosePlayer = useCallback(() => {
     const closing = playback;
     setPlayback(null);
@@ -1162,17 +1154,26 @@ export default function App() {
       }
     };
 
+    const onFocusIn = (e: FocusEvent) => {
+      const el = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-focusable="true"]');
+      if (el && el.getAttribute('data-focused') !== 'true') {
+        setSpatialFocus(el, false);
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('wheel', onWheel, { passive: true });
     window.addEventListener('pointerover', onPointerOver);
     window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('focusin', onFocusIn);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('wheel', onWheel);
       window.removeEventListener('pointerover', onPointerOver);
       window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('focusin', onFocusIn);
     };
   }, [playback, anyAppModalOpen, activePortal, activePlaylist, activeTab, activeFavCategory, activeFavCatPortal]);
 
@@ -1433,7 +1434,6 @@ export default function App() {
                   originFocusKey: recallFocus('matches') || undefined,
                 });
               }}
-              onSwitchEngine={handleSwitchEngine}
               onNotify={showToast}
               onModalActiveChange={setMatchModalOpen}
             />
@@ -1937,16 +1937,13 @@ export default function App() {
             onSwitchItem={(nextItem) =>
               setPlayback((prev) => (prev ? { ...prev, item: nextItem } : null))
             }
-            onSwitchEngine={handleSwitchEngine}
             onClose={handleClosePlayer}
           />
         ) : (
           <VodPlayerModal
             portal={playback.portal}
             item={playback.item}
-            settings={settings}
             onUpdatePortal={handleSavePortal}
-            onSwitchEngine={handleSwitchEngine}
             onClose={handleClosePlayer}
           />
         )

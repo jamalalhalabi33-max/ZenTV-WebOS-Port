@@ -248,3 +248,161 @@ export function inferVodMediaPath(
   return `/api/vod/stream/${sessionId}/media.${safeExt}`;
 }
 
+export const RECOVERABLE_VOD_STATUS_CODES = [401, 403, 404, 410, 456, 458, 461, 462] as const;
+
+const RECOVERABLE_VOD_STATUS_SET = new Set<number>(RECOVERABLE_VOD_STATUS_CODES);
+
+export function isRecoverableVodStatus(status: number): boolean {
+  return RECOVERABLE_VOD_STATUS_SET.has(status);
+}
+
+/**
+ * Pure generation-based coalescer mirroring ZenTV Android's VOD loader token refresher:
+ * - Only refreshes if the caller's failed generation is still current (`currentGen <= failedGen`).
+ * - Coalesces concurrent failures for the same dead token into a single in-flight refresh promise.
+ * - Increments generation ONLY when a refresh succeeds so stale failures immediately reuse the new token.
+ */
+export function createGenerationCoalescer() {
+  let generation = 0;
+  let inFlight: Promise<boolean> | null = null;
+
+  return {
+    getGeneration(): number {
+      return generation;
+    },
+    runForDeadGeneration(failedGen: number, refreshFn: () => Promise<boolean>): Promise<boolean> {
+      if (generation > failedGen) {
+        return Promise.resolve(true);
+      }
+      if (inFlight) {
+        return inFlight;
+      }
+      inFlight = Promise.resolve()
+        .then(() => refreshFn())
+        .then((ok) => {
+          if (ok) {
+            generation += 1;
+          }
+          return ok;
+        })
+        .catch(() => false)
+        .then((ok) => {
+          inFlight = null;
+          return ok;
+        });
+      return inFlight;
+    },
+  };
+}
+
+/**
+ * Validates an upstream response when resuming a movie stream from `nextOffset` bytes,
+ * returning the exact number of overlapping prefix bytes to skip so the client receives
+ * a 100% seamless, corruption-free byte stream.
+ */
+export function computeRangeResumeAction(params: {
+  nextOffset: number;
+  upstreamStatus: number;
+  contentRange: string | null | undefined;
+}): { valid: boolean; skipBytes: number } {
+  const { nextOffset, upstreamStatus, contentRange } = params;
+  if (nextOffset <= 0) {
+    return {
+      valid: upstreamStatus === 200 || upstreamStatus === 206,
+      skipBytes: 0,
+    };
+  }
+  if (upstreamStatus === 206) {
+    if (!contentRange) {
+      return { valid: true, skipBytes: 0 };
+    }
+    const m = contentRange.match(/bytes\s+(\d+)-(\d+)\/(\d+|\*)/i);
+    if (!m) {
+      return { valid: true, skipBytes: 0 };
+    }
+    const start = Number(m[1]);
+    const end = Number(m[2]);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+      return { valid: false, skipBytes: 0 };
+    }
+    if (start === nextOffset) {
+      return { valid: true, skipBytes: 0 };
+    }
+    if (start < nextOffset && end >= nextOffset) {
+      return { valid: true, skipBytes: nextOffset - start };
+    }
+    return { valid: false, skipBytes: 0 };
+  }
+  return { valid: false, skipBytes: 0 };
+}
+
+/**
+ * Detects premature EOF or mid-stream drop on movie streams, including chunked responses
+ * without Content-Length when total file size is already known from earlier range probes.
+ */
+export function isPrematureVodEof(params: {
+  streamedBytes: number;
+  startOffset: number;
+  expectedTotalBytes: number;
+  knownFileTotal: number;
+  streamErrored: boolean;
+}): boolean {
+  const { streamedBytes, startOffset, expectedTotalBytes, knownFileTotal, streamErrored } = params;
+  if (expectedTotalBytes > 0 && streamedBytes >= expectedTotalBytes) {
+    return false;
+  }
+  if (streamErrored) {
+    return true;
+  }
+  if (expectedTotalBytes > 0 && streamedBytes < expectedTotalBytes) {
+    return true;
+  }
+  if (expectedTotalBytes <= 0 && knownFileTotal > 0 && startOffset + streamedBytes < knownFileTotal) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Copies updated token/signature query parameters from a refreshed URL onto a target CDN segment URL
+ * when both share the same host, without altering unrelated query params or path.
+ */
+export function applyFreshTokenParamsToUrl(targetUrl: string, freshUrl: string): string {
+  try {
+    const t = new URL(targetUrl);
+    const f = new URL(freshUrl);
+    if (!t.hostname || !f.hostname || t.hostname.toLowerCase() !== f.hostname.toLowerCase()) {
+      return targetUrl;
+    }
+    const tokenKeys = new Set([
+      'token',
+      'play_token',
+      'sig',
+      'signature',
+      'exp',
+      'expires',
+      'key',
+      'hash',
+      'md5',
+      'st',
+      'e',
+      'h',
+      'auth',
+      't',
+    ]);
+    let changed = false;
+    f.searchParams.forEach((val, key) => {
+      if (tokenKeys.has(key.toLowerCase()) || t.searchParams.has(key)) {
+        if (t.searchParams.get(key) !== val) {
+          t.searchParams.set(key, val);
+          changed = true;
+        }
+      }
+    });
+    return changed ? t.toString() : targetUrl;
+  } catch {
+    return targetUrl;
+  }
+}
+
+

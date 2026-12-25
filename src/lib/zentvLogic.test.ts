@@ -1,14 +1,25 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { LONG_PRESS_TIMEOUT_MS, shouldFireLongPress } from '../hooks/useLongPress';
 import {
+  LONG_PRESS_TIMEOUT_MS,
+  resolveKeyRelease,
+  shouldFireLongPress,
+} from '../hooks/useLongPress';
+import { isOkEvent } from './dpad';
+import {
+  applyFreshTokenParamsToUrl,
   buildVodSyntheticCmdCandidates,
+  computeRangeResumeAction,
+  createGenerationCoalescer,
   extractVodExtension,
   inferVodMediaPath,
   isGenericVodContentType,
   isPlayPhpUrl,
+  isPrematureVodEof,
+  isRecoverableVodStatus,
   isSmallBoundedRange,
   isValidResolvedVodUrl,
+  RECOVERABLE_VOD_STATUS_CODES,
   sniffVodMimeFromBytes,
 } from '../../server/vodHelpers';
 import {
@@ -22,7 +33,6 @@ import {
 import { parseM3uPlaylist } from './m3uParser';
 import { filterOut4kAnd8k, is4kOr8kChannel } from './channelFilter';
 import { filterAndRank } from './searchMatcher';
-import { buildLgMediaSourceCandidates } from './webosMedia';
 import {
   calcFocusPillDurationMs,
   calcSlidingPillDurationMs,
@@ -138,16 +148,16 @@ describe('searchMatcher', () => {
   });
 });
 
-describe('webosMedia (LG webOS 5 / OLED55CX6LA)', () => {
-  it('generates ordered HLS mediaOption candidates for LG Hardware player', () => {
-    const cands = buildLgMediaSourceCandidates({
-      url: 'http://127.0.0.1:17788/api/stalkerhek/live/abc/index.m3u8',
-      streamKind: 'hls',
-      upstreamUrl: 'http://portal.example.com/live/1.ts',
-      isLive: true,
-    });
-    assert.ok(cands.length >= 2);
-    assert.match(cands[0].type, /mpegurl/i);
+describe('dpad isOkEvent (LG webOS remote OK & D-pad center)', () => {
+  it('accepts Enter, OK, Select, keyCode/which 13, and DPAD_CENTER 23', () => {
+    assert.equal(isOkEvent({ key: 'Enter' }), true);
+    assert.equal(isOkEvent({ key: 'OK' }), true);
+    assert.equal(isOkEvent({ key: 'Select' }), true);
+    assert.equal(isOkEvent({ key: '', keyCode: 13 }), true);
+    assert.equal(isOkEvent({ key: '', which: 13 }), true);
+    assert.equal(isOkEvent({ key: '', keyCode: 23 }), true);
+    assert.equal(isOkEvent({ key: 'ArrowRight', keyCode: 39 }), false);
+    assert.equal(isOkEvent({ key: 'Escape', keyCode: 27 }), false);
   });
 });
 
@@ -315,6 +325,21 @@ describe('useLongPress (Android 400ms timeout & one-hold-one-action guard)', () 
       false
     );
   });
+
+  it('resolves key release atomically so short tap activates once and long press never activates', () => {
+    assert.deepEqual(
+      resolveKeyRelease({ hadKeyDown: true, firedLong: false, pointerHeld: false }),
+      { shouldActivate: true, nextFiredForHold: false }
+    );
+    assert.deepEqual(
+      resolveKeyRelease({ hadKeyDown: true, firedLong: true, pointerHeld: false }),
+      { shouldActivate: false, nextFiredForHold: false }
+    );
+    assert.deepEqual(
+      resolveKeyRelease({ hadKeyDown: true, firedLong: true, pointerHeld: true }),
+      { shouldActivate: false, nextFiredForHold: true }
+    );
+  });
 });
 
 describe('vodHelpers (play/movie.php redirect & extensionless CDN MIME detection)', () => {
@@ -398,6 +423,99 @@ describe('vodHelpers (play/movie.php redirect & extensionless CDN MIME detection
     assert.equal(isSmallBoundedRange('bytes=0-'), false);
     assert.equal(isSmallBoundedRange('bytes=32768-'), false);
     assert.equal(isSmallBoundedRange(undefined), false);
+  });
+});
+
+describe('VOD silent token recovery helpers', () => {
+  it('recognizes all 8 recoverable HTTP token/drop status codes only', () => {
+    assert.deepEqual(Array.from(RECOVERABLE_VOD_STATUS_CODES), [401, 403, 404, 410, 456, 458, 461, 462]);
+    for (const code of [401, 403, 404, 410, 456, 458, 461, 462]) {
+      assert.equal(isRecoverableVodStatus(code), true);
+    }
+    assert.equal(isRecoverableVodStatus(200), false);
+    assert.equal(isRecoverableVodStatus(500), false);
+  });
+
+  it('coalesces concurrent dead-generation refreshes, skips stale refreshes, and leaves gen unchanged on failure', async () => {
+    const coalescer = createGenerationCoalescer();
+    assert.equal(coalescer.getGeneration(), 0);
+    let calls = 0;
+    const slowRefresh = async () => {
+      calls++;
+      await new Promise((r) => setTimeout(r, 20));
+      return true;
+    };
+    const [r1, r2] = await Promise.all([
+      coalescer.runForDeadGeneration(0, slowRefresh),
+      coalescer.runForDeadGeneration(0, slowRefresh),
+    ]);
+    assert.equal(r1, true);
+    assert.equal(r2, true);
+    assert.equal(calls, 1);
+    assert.equal(coalescer.getGeneration(), 1);
+
+    // Stale caller observing gen 0 immediately reuses gen 1 token without refreshing
+    const stale = await coalescer.runForDeadGeneration(0, slowRefresh);
+    assert.equal(stale, true);
+    assert.equal(calls, 1);
+    assert.equal(coalescer.getGeneration(), 1);
+
+    // Failed refresh does not bump generation
+    const failRes = await coalescer.runForDeadGeneration(1, async () => false);
+    assert.equal(failRes, false);
+    assert.equal(coalescer.getGeneration(), 1);
+  });
+
+  it('validates Range resume headers and computes exact skipBytes for overlapping prefixes', () => {
+    assert.deepEqual(computeRangeResumeAction({ nextOffset: 0, upstreamStatus: 200, contentRange: undefined }), { valid: true, skipBytes: 0 });
+    assert.deepEqual(computeRangeResumeAction({ nextOffset: 1000, upstreamStatus: 200, contentRange: undefined }), { valid: false, skipBytes: 0 });
+    assert.deepEqual(
+      computeRangeResumeAction({ nextOffset: 1000, upstreamStatus: 206, contentRange: 'bytes 1000-1999/5000' }),
+      { valid: true, skipBytes: 0 }
+    );
+    assert.deepEqual(
+      computeRangeResumeAction({ nextOffset: 1000, upstreamStatus: 206, contentRange: 'bytes 900-1999/5000' }),
+      { valid: true, skipBytes: 100 }
+    );
+    assert.deepEqual(
+      computeRangeResumeAction({ nextOffset: 1000, upstreamStatus: 206, contentRange: 'bytes 1200-1999/5000' }),
+      { valid: false, skipBytes: 0 }
+    );
+  });
+
+  it('detects premature EOF even on chunked responses when knownFileTotal exceeds streamed position', () => {
+    assert.equal(
+      isPrematureVodEof({ streamedBytes: 500, startOffset: 0, expectedTotalBytes: -1, knownFileTotal: 2000, streamErrored: false }),
+      true
+    );
+    assert.equal(
+      isPrematureVodEof({ streamedBytes: 500, startOffset: 1500, expectedTotalBytes: -1, knownFileTotal: 2000, streamErrored: false }),
+      false
+    );
+    assert.equal(
+      isPrematureVodEof({ streamedBytes: 400, startOffset: 0, expectedTotalBytes: 1000, knownFileTotal: 1000, streamErrored: false }),
+      true
+    );
+    assert.equal(
+      isPrematureVodEof({ streamedBytes: 1000, startOffset: 0, expectedTotalBytes: 1000, knownFileTotal: 1000, streamErrored: true }),
+      false
+    );
+    assert.equal(
+      isPrematureVodEof({ streamedBytes: 200, startOffset: 0, expectedTotalBytes: -1, knownFileTotal: -1, streamErrored: true }),
+      true
+    );
+  });
+
+  it('updates token query parameters only on matching hosts for HLS movie segments', () => {
+    const oldSeg = 'http://cdn.example.com/hls/seg_1.ts?play_token=OLD&exp=111&keep=1';
+    const fresh = 'http://cdn.example.com/hls/index.m3u8?play_token=NEW&exp=222';
+    const updated = applyFreshTokenParamsToUrl(oldSeg, fresh);
+    assert.ok(updated.includes('play_token=NEW'));
+    assert.ok(updated.includes('exp=222'));
+    assert.ok(updated.includes('keep=1'));
+
+    const otherHost = 'http://other.net/hls/seg_1.ts?play_token=OLD';
+    assert.equal(applyFreshTokenParamsToUrl(otherHost, fresh), otherHost);
   });
 });
 

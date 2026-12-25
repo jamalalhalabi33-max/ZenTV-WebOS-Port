@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import {
-  Cpu,
-  Globe,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -17,7 +15,6 @@ import {
 } from './ZenIcons';
 import type {
   AppSettings,
-  PlayerEngine,
   ResolvedStreamInfo,
   StalkerMediaItem,
   StalkerPortal,
@@ -39,7 +36,6 @@ import {
   makeWatchProgressKey,
   saveWatchProgress,
 } from '../lib/storage';
-import { buildLgMediaSourceCandidates } from '../lib/webosMedia';
 
 interface VideoPlayerModalProps {
   portal: StalkerPortal;
@@ -48,7 +44,6 @@ interface VideoPlayerModalProps {
   settings: AppSettings;
   onUpdatePortal: (portal: StalkerPortal) => void;
   onSwitchItem: (item: StalkerMediaItem) => void;
-  onSwitchEngine: (engine: PlayerEngine) => void;
   onClose: () => void;
 }
 
@@ -68,7 +63,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   settings,
   onUpdatePortal,
   onSwitchItem,
-  onSwitchEngine,
   onClose,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -82,9 +76,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const playbackGenRef = useRef(0);
   const resumeAppliedRef = useRef(false);
   const lastSavedSecRef = useRef(0);
-  const lgAdvanceCandidateRef = useRef<(() => boolean) | null>(null);
-
-  const [activeEngine, setActiveEngine] = useState<PlayerEngine>(settings.playerEngine);
   const [streamInfo, setStreamInfo] = useState<ResolvedStreamInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [buffering, setBuffering] = useState(false);
@@ -129,7 +120,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const cleanupPlayback = useCallback(async () => {
     clearStallTimer();
     hasAttachedStreamRef.current = false;
-    lgAdvanceCandidateRef.current = null;
     if (hlsRef.current) {
       try {
         hlsRef.current.destroy();
@@ -155,11 +145,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       await destroyProxySession(sid);
     }
   }, [clearStallTimer]);
-
-  // Sync engine toggle from Settings if updated
-  useEffect(() => {
-    setActiveEngine(settings.playerEngine);
-  }, [settings.playerEngine]);
 
   // Reset resume state when item changes
   useEffect(() => {
@@ -237,7 +222,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id, item.cmd, item.seriesNumber, item.isDirectStream, attemptSeq, settings.stalkerhekEnabled, settings.hlsModeEnabled]);
 
-  // Attach resolved URL to Web Player (hls.js) OR LG Hardware Player (native webOS mediaOption)
+  // Attach resolved URL to Web Player (hls.js)
   useEffect(() => {
     if (!streamInfo || !videoRef.current) return;
     const video = videoRef.current;
@@ -247,10 +232,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       clearStallTimer();
       stallTimerRef.current = window.setTimeout(() => {
         if (cancelled) return;
-        if (activeEngine === 'lg-hardware' && lgAdvanceCandidateRef.current?.()) {
-          armStallWatchdog();
-          return;
-        }
         if (hlsRef.current) {
           try {
             hlsRef.current.startLoad();
@@ -298,7 +279,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         }
       };
 
-      const tryAutoplayVideo = (isLgHw: boolean, onFail?: () => boolean) => {
+      const tryAutoplayVideo = () => {
         void safePlay()
           .then(() => {
             if (!cancelled) {
@@ -325,72 +306,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               })
               .catch(() => {
                 if (cancelled) return;
-                if (onFail && onFail()) return;
                 clearStallTimer();
                 setLoading(false);
                 setBuffering(false);
-                if (isLgHw && isHls && !video.canPlayType('application/vnd.apple.mpegurl')) {
-                  setError('Switch to Web Player.');
-                } else if (!isLgHw) {
-                  setError('Enable HLS mode or switch to LG Hardware.');
-                } else {
-                  setError('Could not start stream on LG Hardware. Try Web Player.');
-                }
+                setError('Could not start stream. Enable HLS mode or press Retry.');
               });
           });
       };
 
       armStallWatchdog();
-
-      if (activeEngine === 'lg-hardware') {
-        const candidates = buildLgMediaSourceCandidates({
-          url,
-          streamKind: isHls ? 'hls' : streamInfo.streamKind === 'mpegts' ? 'mpegts' : 'file',
-          upstreamUrl: streamInfo.upstreamUrl || url,
-          isLive,
-        });
-        let candIdx = 0;
-
-        const attachLgCandidate = (idx: number): boolean => {
-          if (cancelled || idx >= candidates.length) {
-            return false;
-          }
-          candIdx = idx;
-          let advanced = false;
-          const advance = (): boolean => {
-            if (advanced || cancelled || !hasAttachedStreamRef.current) return false;
-            advanced = true;
-            return attachLgCandidate(idx + 1);
-          };
-
-          while (video.firstChild) video.removeChild(video.firstChild);
-          video.removeAttribute('src');
-
-          const candidate = candidates[idx];
-          const sourceEl = document.createElement('source');
-          sourceEl.src = candidate.src;
-          sourceEl.type = candidate.type;
-          sourceEl.addEventListener('error', () => {
-            if (cancelled || !hasAttachedStreamRef.current || advanced) return;
-            if (!advance()) {
-              clearStallTimer();
-              setLoading(false);
-              setBuffering(false);
-              setError('Could not load stream in LG Hardware player. Try Web Player.');
-            }
-          });
-          video.appendChild(sourceEl);
-          video.load();
-          tryAutoplayVideo(true, advance);
-          return true;
-        };
-
-        lgAdvanceCandidateRef.current = () => attachLgCandidate(candIdx + 1);
-        attachLgCandidate(0);
-        return;
-      }
-
-      lgAdvanceCandidateRef.current = null;
 
       if (isHls && Hls.isSupported()) {
         const hls = new Hls({
@@ -409,7 +333,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (cancelled) return;
           setLoading(false);
-          tryAutoplayVideo(false);
+          tryAutoplayVideo();
         });
         hls.on(Hls.Events.ERROR, (_evt, data) => {
           if (cancelled || !data.fatal) return;
@@ -419,7 +343,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             hls.recoverMediaError();
           } else {
             clearStallTimer();
-            setError('Playback interrupted. Retry or switch player engine.');
+            setError('Playback interrupted. Press Retry to reconnect.');
             setLoading(false);
             setBuffering(false);
           }
@@ -427,7 +351,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       } else {
         video.src = url;
         video.load();
-        tryAutoplayVideo(false);
+        tryAutoplayVideo();
       }
     };
 
@@ -435,13 +359,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     return () => {
       cancelled = true;
       clearStallTimer();
-      lgAdvanceCandidateRef.current = null;
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
     };
-  }, [streamInfo, activeEngine, isLive, progressKey, clearStallTimer]);
+  }, [streamInfo, isLive, progressKey, clearStallTimer]);
 
   const durationRef = useRef(0);
   durationRef.current = duration;
@@ -620,14 +543,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     scheduleHideControls();
   };
 
-  const handleEngineSwap = () => {
-    const next: PlayerEngine = activeEngine === 'web' ? 'lg-hardware' : 'web';
-    setActiveEngine(next);
-    onSwitchEngine(next);
-    setError(null);
-    scheduleHideControls();
-  };
-
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
   return (
@@ -675,13 +590,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         onDurationChange={(e) => setDuration(e.currentTarget.duration || 0)}
         onError={() => {
           if (hasAttachedStreamRef.current) {
-            if (activeEngine === 'lg-hardware' && lgAdvanceCandidateRef.current?.()) {
-              return;
-            }
             clearStallTimer();
             setLoading(false);
             setBuffering(false);
-            setError('Could not play this stream with the active player engine.');
+            setError('Could not play this stream.');
           }
         }}
       />
@@ -729,20 +641,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               >
                 <ZenRefreshIcon className="mr-[0.5rem] h-[1.125rem] w-[1.125rem]" />
                 <span>Retry</span>
-              </button>
-              <button
-                type="button"
-                data-focusable="true"
-                data-focus-scale="subtle"
-                onClick={handleEngineSwap}
-                className="zen-btn-secondary m-[0.375rem] flex h-[2.75rem] items-center px-[1.25rem] text-[0.875rem] font-semibold"
-              >
-                {activeEngine === 'web' ? (
-                  <Cpu className="mr-[0.5rem] h-[1.0625rem] w-[1.0625rem] text-[#D4AF37]" />
-                ) : (
-                  <Globe className="mr-[0.5rem] h-[1.0625rem] w-[1.0625rem] text-[#D4AF37]" />
-                )}
-                <span>Use {activeEngine === 'web' ? 'LG Hardware' : 'Web Player'}</span>
               </button>
               <button
                 type="button"

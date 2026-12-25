@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
-import { Check, Cpu, Globe, Volume2, VolumeX } from 'lucide-react';
+import { Check, Volume2, VolumeX } from 'lucide-react';
 import { ZenInlineDots } from './ZenLoading';
 import {
   ZenAudioTrackIcon,
@@ -14,8 +14,6 @@ import {
   ZenSubtitlesIcon,
 } from './ZenIcons';
 import type {
-  AppSettings,
-  PlayerEngine,
   ResolvedStreamInfo,
   StalkerMediaItem,
   StalkerPortal,
@@ -38,7 +36,6 @@ import {
   saveWatchProgress,
 } from '../lib/storage';
 import { clampVodSeekTime, formatVodTime, VOD_PLAYER_CONFIG } from '../lib/vodConfig';
-import { buildLgMediaSourceCandidates } from '../lib/webosMedia';
 
 interface TrackOption {
   id: string;
@@ -62,18 +59,14 @@ interface NativeAudioTrackList {
 interface VodPlayerModalProps {
   portal: StalkerPortal;
   item: StalkerMediaItem;
-  settings: AppSettings;
   onUpdatePortal: (portal: StalkerPortal) => void;
-  onSwitchEngine: (engine: PlayerEngine) => void;
   onClose: () => void;
 }
 
 export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
   portal,
   item,
-  settings,
   onUpdatePortal,
-  onSwitchEngine,
   onClose,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -93,9 +86,6 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
   const autoRetriedFreshRef = useRef(false);
   const compatTriedRef = useRef(false);
   const activeInfoRef = useRef<ResolvedStreamInfo | null>(null);
-  const lgAdvanceCandidateRef = useRef<(() => boolean) | null>(null);
-
-  const [activeEngine, setActiveEngine] = useState<PlayerEngine>(settings.playerEngine);
   const [streamInfo, setStreamInfo] = useState<ResolvedStreamInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [buffering, setBuffering] = useState(false);
@@ -211,7 +201,6 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
 
   const cleanupPlayback = useCallback(async () => {
     clearStallTimer();
-    lgAdvanceCandidateRef.current = null;
     if (hlsRef.current) {
       try {
         hlsRef.current.destroy();
@@ -251,11 +240,6 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
       }
     };
   }, [clearHideTimer, clearStallTimer]);
-
-  // Keep local engine synced with prop
-  useEffect(() => {
-    setActiveEngine(settings.playerEngine);
-  }, [settings.playerEngine]);
 
   // Main dedicated VOD resolve + attach pipeline (isolated from Live TV!)
   useEffect(() => {
@@ -409,70 +393,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
           });
       };
 
-      // Mode 1: LG Hardware decoder pipeline (<source type="...;mediaOption=...">)
-      if (activeEngine === 'lg-hardware') {
-        const candidates = buildLgMediaSourceCandidates({
-          url: info.playUrl,
-          streamKind: info.streamKind,
-          upstreamUrl: info.upstreamUrl,
-          isLive: false,
-        });
-        let candIdx = 0;
-
-        const attachCandidate = (idx: number) => {
-          const cand = candidates[idx];
-          if (!cand) {
-            setLoading(false);
-            setBuffering(false);
-            setError('Could not start hardware playback for this video.');
-            setControlsVisible(true);
-            return;
-          }
-          try {
-            while (video.firstChild) video.removeChild(video.firstChild);
-            video.removeAttribute('src');
-            const sourceEl = document.createElement('source');
-            sourceEl.src = cand.src;
-            sourceEl.type = cand.type;
-            sourceEl.onerror = () => {
-              if (cancelled || myGen !== playbackGenRef.current) return;
-              if (candIdx + 1 < candidates.length) {
-                candIdx += 1;
-                attachCandidate(candIdx);
-              } else {
-                setLoading(false);
-                setBuffering(false);
-                setError('Could not decode this video format on LG Hardware player.');
-                setControlsVisible(true);
-              }
-            };
-            video.appendChild(sourceEl);
-            attachExternalSub();
-            video.load();
-            startStallWatchdog();
-            tryAutoplayVod();
-          } catch {
-            if (candIdx + 1 < candidates.length) {
-              candIdx += 1;
-              attachCandidate(candIdx);
-            }
-          }
-        };
-
-        lgAdvanceCandidateRef.current = () => {
-          if (candIdx + 1 < candidates.length) {
-            candIdx += 1;
-            attachCandidate(candIdx);
-            return true;
-          }
-          return false;
-        };
-
-        attachCandidate(0);
-        return;
-      }
-
-      // Mode 2: Web Player — Dedicated VOD HLS config (non-lowLatency, large buffer)
+      // Web Player — Dedicated VOD HLS config (non-lowLatency, large buffer)
       if (info.streamKind === 'hls' && Hls.isSupported()) {
         const hls = new Hls({
           enableWorker: !isWebOsRuntime(),
@@ -550,7 +471,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
       void cleanupPlayback();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [portal.id, item.id, item.cmd, item.seriesNumber, activeEngine, attemptSeq]);
+  }, [portal.id, item.id, item.cmd, item.seriesNumber, attemptSeq]);
 
   const persistProgress = useCallback(
     (posSec: number, durSec: number, force = false) => {
@@ -604,13 +525,6 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
     },
     [duration, scheduleHideControls]
   );
-
-  const handleEngineSwap = useCallback(() => {
-    const next: PlayerEngine = activeEngine === 'web' ? 'lg-hardware' : 'web';
-    setActiveEngine(next);
-    onSwitchEngine(next);
-    autoRetriedFreshRef.current = false;
-  }, [activeEngine, onSwitchEngine]);
 
   const handleRetry = useCallback(() => {
     autoRetriedFreshRef.current = false;
@@ -896,14 +810,10 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
         onError={(e) => {
           const v = e.currentTarget;
           if (!v.getAttribute('src') && !v.firstChild) return;
-          if (activeEngine === 'lg-hardware' && lgAdvanceCandidateRef.current?.()) {
-            return;
-          }
           const mediaCode = v.error?.code;
           // Automatic fragmented-MP4 compat transmux fallback on MKV/HEVC/AC3/AVI decode failure in Web preview
           const compatUrl = activeInfoRef.current?.compatUrl;
           if (
-            activeEngine === 'web' &&
             !isWebOsRuntime() &&
             !compatTriedRef.current &&
             compatUrl &&
@@ -955,9 +865,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
           setBuffering(false);
           const msg =
             mediaCode === 4
-              ? activeEngine === 'web'
-                ? 'This video format (such as MKV/HEVC) is not supported by the Web player. Try switching to LG Hardware decoder.'
-                : 'This video format is not supported by the decoder.'
+              ? 'This video format is not supported by the built-in web player.'
               : mediaCode === 3
                 ? 'A decoding error occurred while playing this video.'
                 : mediaCode === 2
@@ -997,23 +905,6 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
               >
                 <ZenRefreshIcon className="mr-[0.5rem] h-[1.125rem] w-[1.125rem]" />
                 <span>Retry</span>
-              </button>
-              <button
-                type="button"
-                data-focusable="true"
-                data-focus-scale="subtle"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleEngineSwap();
-                }}
-                className="zen-btn-secondary m-[0.375rem] flex h-[2.75rem] items-center px-[1.25rem] text-[0.875rem] font-semibold"
-              >
-                {activeEngine === 'web' ? (
-                  <Cpu className="mr-[0.5rem] h-[1.0625rem] w-[1.0625rem] text-[#D4AF37]" />
-                ) : (
-                  <Globe className="mr-[0.5rem] h-[1.0625rem] w-[1.0625rem] text-[#D4AF37]" />
-                )}
-                <span>Use {activeEngine === 'web' ? 'LG Hardware' : 'Web Player'}</span>
               </button>
               <button
                 type="button"

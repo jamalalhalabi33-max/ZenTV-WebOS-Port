@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Cpu, Globe } from 'lucide-react';
+import { Globe } from 'lucide-react';
 import type { AppSettings, FavoriteCategory, StarterTab } from '../types';
 import { waitAndFocus } from '../lib/dpad';
 import { MatchesSourceModal } from './MatchesSourceModal';
@@ -10,7 +10,6 @@ import {
   ZenLanIcon,
   ZenStalkerLiveIcon,
   ZenTuneIcon,
-  ZenVideoCameraIcon,
 } from './ZenIcons';
 import { ZenSwitch } from './ZenSwitch';
 
@@ -148,57 +147,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Choose your start screen, match source, and stream options.
           </p>
 
-          {/* Section 2: Player (1:1 settings_section_playback + Built-in Player / LG Hardware) */}
+          {/* Section 2: Player (Web Player is the only and default engine) */}
           <h2 className="px-[1.125rem] pb-[0.375rem] pt-[0.625rem] text-[0.8125rem] font-bold tracking-[0.01em] text-[#D4AF37]">
             Player
           </h2>
 
           <div className="overflow-hidden rounded-[1rem] border border-[#2B2823] bg-[#1A1916]">
-            {/* Built-in Player (Web / HLS.js) */}
-            <button
-              type="button"
-              data-focusable="true"
-              data-settings-row="true"
-              onClick={() => update({ playerEngine: 'web' })}
-              className="relative flex min-h-[3.25rem] w-full items-center rounded-t-[0.9375rem] border-b border-[#2B2823] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
-            >
+            <div className="relative flex min-h-[3.25rem] w-full items-center rounded-[0.9375rem] px-[0.875rem] py-[0.5rem] text-left">
               <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
                 <Globe className="h-full w-full" />
               </span>
               <span className="ml-[0.875rem] mr-[0.75rem] flex-1 truncate text-[0.90625rem] font-bold text-[#F4F1EA]">
                 Built-in Player (Web)
               </span>
-              {settings.playerEngine === 'web' && (
-                <span className="text-[0.8125rem] font-bold text-[#D4AF37]">Selected</span>
-              )}
-            </button>
-
-            {/* System Default (LG Hardware Decoder) */}
-            <button
-              type="button"
-              data-focusable="true"
-              data-settings-row="true"
-              onClick={() => update({ playerEngine: 'lg-hardware' })}
-              className="relative flex min-h-[3.25rem] w-full items-center rounded-b-[0.9375rem] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
-            >
-              <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
-                {settings.playerEngine === 'lg-hardware' ? (
-                  <ZenVideoCameraIcon className="h-full w-full" />
-                ) : (
-                  <Cpu className="h-full w-full" />
-                )}
-              </span>
-              <span className="ml-[0.875rem] mr-[0.75rem] flex-1 truncate text-[0.90625rem] font-bold text-[#F4F1EA]">
-                System Default (LG Hardware)
-              </span>
-              {settings.playerEngine === 'lg-hardware' && (
-                <span className="text-[0.8125rem] font-bold text-[#D4AF37]">Selected</span>
-              )}
-            </button>
+              <span className="text-[0.8125rem] font-bold text-[#D4AF37]">Active</span>
+            </div>
           </div>
 
           <p className="px-[1.125rem] pb-[0.375rem] pt-[0.375rem] text-[0.75rem] leading-[1.2] text-[#7A7872]">
-            Use the built-in player or open streams in another app.
+            All live channels and movies play in the built-in web player.
           </p>
         </div>
       </div>

@@ -460,7 +460,8 @@ function getAllCategoryItemsFastWebOs(opts) {
 // --- Dedicated Isolated VOD Engine (mirrored from server/vodEngine.ts) ---
 const VOD_SESSION_TTL_MS = 90 * 60 * 1000;
 const VOD_MAX_REFRESH = 6;
-const VOD_MAX_RECONNECTS = 6;
+const VOD_MAX_RECONNECTS = 60;
+const VOD_MAX_EMPTY_RECONNECTS = 5;
 const VOD_BROWSER_UA =
   'Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/68.0.3440.106 Safari/537.36 WebAppManager';
 
@@ -469,6 +470,39 @@ function isRecoverableVodStatus(code) {
 }
 function isVodTokenExpiryStatus(code) {
   return code === 401 || code === 403 || code === 410 || code === 462;
+}
+function computeRangeResumeActionWebOs(nextOffset, upstreamStatus, contentRange) {
+  const safeOffset = Math.max(0, Number(nextOffset) || 0);
+  if (safeOffset === 0) {
+    if (upstreamStatus === 200 || upstreamStatus === 206) {
+      return { valid: true, skipBytes: 0 };
+    }
+    return { valid: false, skipBytes: 0 };
+  }
+  if (upstreamStatus !== 206) {
+    return { valid: false, skipBytes: 0 };
+  }
+  const pcr = parseContentRangeHdr(contentRange);
+  if (!pcr) {
+    return { valid: true, skipBytes: 0 };
+  }
+  if (pcr.start === safeOffset) {
+    return { valid: true, skipBytes: 0 };
+  }
+  if (pcr.start < safeOffset && pcr.end >= safeOffset) {
+    return { valid: true, skipBytes: safeOffset - pcr.start };
+  }
+  return { valid: false, skipBytes: 0 };
+}
+function isPrematureVodEofWebOs(streamedBytes, startOffset, expectedTotal, knownFileTotal, errored) {
+  const absolutePos = startOffset + streamedBytes;
+  if (expectedTotal > 0) {
+    return streamedBytes < expectedTotal;
+  }
+  if (knownFileTotal > 0 && absolutePos < knownFileTotal) {
+    return true;
+  }
+  return Boolean(errored);
 }
 function tryDecodeBase64Cmd(rawCmd) {
   const trimmed = String(rawCmd || '').trim();
@@ -922,18 +956,26 @@ function vodRawRequest(targetUrl, method, headers, timeoutMs, maxRedirects, onRe
   });
 }
 
-function refreshVodSessionWebOs(session) {
+function refreshVodSessionForGenWebOs(session, failedGen) {
   if (session.directOnly) return Promise.resolve(false);
-  if (session.refreshPromise) return session.refreshPromise;
+  const currentGen = Number(session.tokenGeneration || 0);
+  if (failedGen < currentGen) {
+    return Promise.resolve(true);
+  }
+  if (session.refreshPromise && session.refreshGen === failedGen) {
+    return session.refreshPromise;
+  }
   if (session.refreshAttempts >= VOD_MAX_REFRESH) return Promise.resolve(false);
   session.refreshAttempts++;
-  session.refreshPromise = resolveVodPlaybackUrlWebOs({
+  session.refreshGen = failedGen;
+  const p = resolveVodPlaybackUrlWebOs({
     portal: session.portal,
     mediaType: session.mediaType,
     cmd: session.cmd,
     movieId: session.movieId,
     seriesNumber: session.seriesNumber,
     streamId: session.streamId,
+    containerExtension: session.containerExtension || '',
     categoryId: session.categoryId,
     forceNewHandshake: session.refreshAttempts >= 2,
   })
@@ -943,24 +985,39 @@ function refreshVodSessionWebOs(session) {
       session.resolvedUpstreamUrl = null;
       session.streamKind = resolved.streamKind;
       if (resolved.subtitleUrl) session.subtitleUrl = resolved.subtitleUrl;
+      session.tokenGeneration = Number(session.tokenGeneration || 0) + 1;
+      session.refreshAttempts = 0;
       return true;
     })
     .catch(function () { return false; })
     .then(function (ok) {
-      session.refreshPromise = null;
+      if (session.refreshPromise === p) {
+        session.refreshPromise = null;
+        session.refreshGen = null;
+      }
       return ok;
     });
-  return session.refreshPromise;
+  session.refreshPromise = p;
+  return p;
 }
 
-function openVodUpstreamWithRecoveryWebOs(session, method, rangeHdr, state, isOpenStream) {
+function openVodUpstreamWithRecoveryWebOs(session, method, rangeHdr, state, isOpenStream, forceRefreshBeforeFirst) {
   let attempt = 0;
   let lastResult = null;
   let flippedThisCall = false;
+  let forcedRefreshDone = false;
   function step() {
     attempt++;
     if (state.aborted || attempt > 6) {
       return Promise.resolve(lastResult);
+    }
+    if (forceRefreshBeforeFirst && !forcedRefreshDone && !session.directOnly) {
+      forcedRefreshDone = true;
+      const genBefore = Number(session.tokenGeneration || 0);
+      return refreshVodSessionForGenWebOs(session, genBefore).then(function (ok) {
+        if (ok) return step();
+        return step();
+      });
     }
     if (!session.resolvedUpstreamUrl && session.resolveRedirectPromise) {
       return session.resolveRedirectPromise.then(step, step);
@@ -979,6 +1036,7 @@ function openVodUpstreamWithRecoveryWebOs(session, method, rangeHdr, state, isOp
       }
     }
 
+    const seenGen = Number(session.tokenGeneration || 0);
     const usingCached = Boolean(session.resolvedUpstreamUrl);
     const targetUrl = session.resolvedUpstreamUrl || session.initialUpstreamUrl;
     const hdrs = buildEffectiveVodHeadersWebOs(session, targetUrl, rangeHdr);
@@ -1004,6 +1062,9 @@ function openVodUpstreamWithRecoveryWebOs(session, method, rangeHdr, state, isOp
           session.openReq = null;
           return new Promise(function (r) { setTimeout(r, 60); }).then(step);
         }
+        if (Number(session.tokenGeneration || 0) > seenGen) {
+          return step();
+        }
         if (!flippedThisCall && !session.headerFallbackTried && !session.directOnly) {
           flippedThisCall = true;
           session.headerFallbackTried = true;
@@ -1014,7 +1075,7 @@ function openVodUpstreamWithRecoveryWebOs(session, method, rangeHdr, state, isOp
           session.resolvedUpstreamUrl = null;
           return new Promise(function (r) { setTimeout(r, 100); }).then(step);
         }
-        return refreshVodSessionWebOs(session).then(function (ok) {
+        return refreshVodSessionForGenWebOs(session, seenGen).then(function (ok) {
           if (ok) return new Promise(function (r) { setTimeout(r, 120); }).then(step);
           return out;
         });
@@ -1023,11 +1084,14 @@ function openVodUpstreamWithRecoveryWebOs(session, method, rangeHdr, state, isOp
     }).catch(function () {
       clearGate();
       if (state.aborted) return null;
+      if (Number(session.tokenGeneration || 0) > seenGen) {
+        return step();
+      }
       if (session.resolvedUpstreamUrl) {
         session.resolvedUpstreamUrl = null;
         return new Promise(function (r) { setTimeout(r, 80); }).then(step);
       }
-      return refreshVodSessionWebOs(session).then(function (ok) {
+      return refreshVodSessionForGenWebOs(session, seenGen).then(function (ok) {
         if (ok) return step();
         if (attempt < 6) return new Promise(function (r) { setTimeout(r, 150 * attempt); }).then(step);
         return null;
@@ -2092,7 +2156,9 @@ function startProxyServer(onReady) {
             headerFallbackTried: false,
             lastContentType: inferVodMime(resolved.url, inferredExt),
             lastTotalLength: -1,
+            tokenGeneration: 0,
             refreshAttempts: 0,
+            refreshGen: null,
             refreshPromise: null,
             openStreamSeq: 0,
             openStreamSentHeaders: false,
@@ -2220,14 +2286,17 @@ function startProxyServer(onReady) {
 
             let streamedBytes = 0;
             let reconnects = 0;
+            let consecutiveEmpty = 0;
             if (firstChunk && firstChunk.length > 0) {
               streamedBytes += firstChunk.length;
               res.write(firstChunk);
             }
 
-            function pump(upstreamRes) {
+            function pump(upstreamRes, initialLegBytes, skipBytes) {
               let errored = false;
               let finishedThis = false;
+              let legBytes = initialLegBytes || 0;
+              let skipRemaining = Math.max(0, skipBytes || 0);
               function onDone() {
                 if (finishedThis) return;
                 finishedThis = true;
@@ -2235,34 +2304,65 @@ function startProxyServer(onReady) {
                   if (!(res.writableEnded || res.finished)) res.end();
                   return;
                 }
-                if (expectedTotal > 0 && streamedBytes >= expectedTotal) {
+                const premature = isPrematureVodEofWebOs(
+                  streamedBytes,
+                  startOffset,
+                  expectedTotal,
+                  vs.lastTotalLength,
+                  errored
+                );
+                if (!premature) {
                   if (!(res.writableEnded || res.finished)) res.end();
                   return;
                 }
-                if (!canResume || (!errored && expectedTotal <= 0) || reconnects >= VOD_MAX_RECONNECTS) {
+                if (legBytes > 0) {
+                  consecutiveEmpty = 0;
+                } else {
+                  consecutiveEmpty++;
+                }
+                if (!canResume || reconnects >= VOD_MAX_RECONNECTS || consecutiveEmpty >= VOD_MAX_EMPTY_RECONNECTS) {
                   if (!(res.writableEnded || res.finished)) res.end();
                   return;
                 }
                 reconnects++;
                 const nextOffset = startOffset + streamedBytes;
-                openVodUpstreamWithRecoveryWebOs(vs, 'GET', 'bytes=' + nextOffset + '-', state, !isBoundedOrHead)
+                const forceRefresh = legBytes === 0;
+                openVodUpstreamWithRecoveryWebOs(vs, 'GET', 'bytes=' + nextOffset + '-', state, !isBoundedOrHead, forceRefresh)
                   .then(function (retry) {
-                    const valid = retry && (nextOffset > 0 ? retry.res.statusCode === 206 : (retry.res.statusCode === 206 || retry.res.statusCode === 200));
-                    if (!valid) {
-                      if (retry && retry.res) { try { retry.res.resume(); } catch (_e) {} }
+                    if (!retry) {
                       if (!(res.writableEnded || res.finished)) res.end();
                       return;
                     }
-                    pump(retry.res);
+                    const resumeAction = computeRangeResumeActionWebOs(
+                      nextOffset,
+                      retry.res.statusCode || 0,
+                      retry.res.headers['content-range']
+                    );
+                    if (!resumeAction.valid) {
+                      try { retry.res.resume(); } catch (_e) {}
+                      if (!(res.writableEnded || res.finished)) res.end();
+                      return;
+                    }
+                    pump(retry.res, 0, resumeAction.skipBytes);
                   })
                   .catch(function () {
                     if (!(res.writableEnded || res.finished)) res.end();
                   });
               }
               upstreamRes.on('data', function (chunk) {
-                streamedBytes += chunk.length;
+                let slice = chunk;
+                if (skipRemaining > 0) {
+                  if (slice.length <= skipRemaining) {
+                    skipRemaining -= slice.length;
+                    return;
+                  }
+                  slice = slice.slice(skipRemaining);
+                  skipRemaining = 0;
+                }
+                streamedBytes += slice.length;
+                legBytes += slice.length;
                 vs.lastActivityAt = Date.now();
-                if (!res.write(chunk)) {
+                if (!res.write(slice)) {
                   upstreamRes.pause();
                   res.once('drain', function () { upstreamRes.resume(); });
                 }
@@ -2271,7 +2371,7 @@ function startProxyServer(onReady) {
               upstreamRes.once('end', onDone);
               upstreamRes.once('close', onDone);
             }
-            pump(initial.res);
+            pump(initial.res, streamedBytes, 0);
           }
 
           if (method === 'GET' && code >= 200 && code < 300 && (isGenCt || isHtmlCt)) {
@@ -2316,10 +2416,11 @@ function startProxyServer(onReady) {
       const isIndex = vodPlMatch[2] === 'index.m3u8';
       const target = isIndex ? vs.initialUpstreamUrl : String(parsed.query.url || '');
       if (!target) return sendCorsText(res, 400, 'Missing url');
+      const seenGen = Number(vs.tokenGeneration || 0);
       return fetchText(target, buildEffectiveVodHeadersWebOs(vs, target, null), 20000)
         .then(function (out) {
           if ((out.status < 200 || out.status >= 300 || !isValidM3u8(out.text)) && isIndex) {
-            return refreshVodSessionWebOs(vs).then(function (ok) {
+            return refreshVodSessionForGenWebOs(vs, seenGen).then(function (ok) {
               if (!ok) return out;
               return fetchText(vs.initialUpstreamUrl, buildEffectiveVodHeadersWebOs(vs, vs.initialUpstreamUrl, null), 20000);
             });
@@ -2354,7 +2455,20 @@ function startProxyServer(onReady) {
       if (!vs) return sendCorsText(res, 404, 'VOD session expired');
       const target = String(parsed.query.url || '');
       if (!target) return sendCorsText(res, 400, 'Missing url');
+      const seenGen = Number(vs.tokenGeneration || 0);
       return vodRawRequest(target, 'GET', buildEffectiveVodHeadersWebOs(vs, target, req.headers.range), 25000, 6)
+        .then(function (out) {
+          const st = out.res.statusCode || 0;
+          if (st >= 400 && isRecoverableVodStatus(st)) {
+            return refreshVodSessionForGenWebOs(vs, seenGen).then(function (ok) {
+              if (!ok) return out;
+              out.res.resume();
+              const retryUrl = applyFreshTokenParams(target, vs.initialUpstreamUrl);
+              return vodRawRequest(retryUrl, 'GET', buildEffectiveVodHeadersWebOs(vs, retryUrl, req.headers.range), 25000, 6);
+            });
+          }
+          return out;
+        })
         .then(function (out) {
           vs.lastActivityAt = Date.now();
           const rh = { 'Access-Control-Allow-Origin': '*' };

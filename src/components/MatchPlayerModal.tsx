@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import {
-  Cpu,
-  Globe,
   Server,
   Volume2,
   VolumeX,
@@ -15,9 +13,7 @@ import {
   ZenRefreshIcon,
 } from './ZenIcons';
 import type {
-  AppSettings,
   MatchServer,
-  PlayerEngine,
   SportMatch,
 } from '../types';
 import { destroyMatchSession } from '../lib/api';
@@ -32,7 +28,6 @@ import {
 } from '../lib/dpad';
 import { exitFullscreenSafe, getFullscreenElement, requestFullscreenSafe } from '../lib/fullscreen';
 import { isWebOsRuntime } from '../lib/storage';
-import { buildLgMediaSourceCandidates } from '../lib/webosMedia';
 
 interface MatchPlayerModalProps {
   match: SportMatch;
@@ -41,8 +36,6 @@ interface MatchPlayerModalProps {
   initialServerIndex?: number;
   embedUrl?: string | null;
   embedReferer?: string | null;
-  settings: AppSettings;
-  onSwitchEngine: (engine: PlayerEngine) => void;
   onClose: () => void;
 }
 
@@ -62,8 +55,6 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
   servers,
   initialServerIndex = 0,
   embedUrl,
-  settings,
-  onSwitchEngine,
   onClose,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -71,13 +62,10 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
   const hlsRef = useRef<Hls | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const stallTimerRef = useRef<number | null>(null);
-  const lgAdvanceCandidateRef = useRef<(() => boolean) | null>(null);
-
   const [serverIdx, setServerIdx] = useState(
     Math.max(0, Math.min(initialServerIndex, Math.max(0, servers.length - 1)))
   );
   const [mirrorIdx, setMirrorIdx] = useState(0);
-  const [activeEngine, setActiveEngine] = useState<PlayerEngine>(settings.playerEngine);
   const [loading, setLoading] = useState(servers.length > 0);
   const [buffering, setBuffering] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -109,7 +97,6 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
 
   const destroyPlayback = useCallback(() => {
     clearStallTimer();
-    lgAdvanceCandidateRef.current = null;
     if (hlsRef.current) {
       try {
         hlsRef.current.destroy();
@@ -174,7 +161,7 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
         }
       };
 
-      const tryAutoplayVideo = (onFail?: () => boolean) => {
+      const tryAutoplayVideo = () => {
         void safePlay()
           .then(() => {
             if (!cancelled) {
@@ -197,67 +184,10 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
               })
               .catch(() => {
                 if (cancelled) return;
-                if (onFail && onFail()) return;
-                if (activeEngine === 'lg-hardware' && !video.canPlayType('application/vnd.apple.mpegurl')) {
-                  setLoading(false);
-                  setBuffering(false);
-                  setError('Switch to Web Player.');
-                } else {
-                  tryFallbackOrError();
-                }
+                tryFallbackOrError();
               });
           });
       };
-
-    if (activeEngine === 'lg-hardware') {
-      const candidates = buildLgMediaSourceCandidates({
-        url: targetUrl,
-        streamKind: 'hls',
-        upstreamUrl: targetUrl,
-        isLive: true,
-      });
-      let candIdx = 0;
-
-      const attachLgCandidate = (idx: number): boolean => {
-        if (cancelled || idx >= candidates.length) {
-          return false;
-        }
-        candIdx = idx;
-        let advanced = false;
-        const advance = (): boolean => {
-          if (advanced || cancelled) return false;
-          advanced = true;
-          return attachLgCandidate(idx + 1);
-        };
-
-        while (video.firstChild) video.removeChild(video.firstChild);
-        video.removeAttribute('src');
-
-        const candidate = candidates[idx];
-        const sourceEl = document.createElement('source');
-        sourceEl.src = candidate.src;
-        sourceEl.type = candidate.type;
-        sourceEl.addEventListener('error', () => {
-          if (cancelled || advanced) return;
-          if (!advance()) {
-            tryFallbackOrError();
-          }
-        });
-        video.appendChild(sourceEl);
-        video.load();
-        tryAutoplayVideo(advance);
-        return true;
-      };
-
-      lgAdvanceCandidateRef.current = () => attachLgCandidate(candIdx + 1);
-      attachLgCandidate(0);
-      return () => {
-        cancelled = true;
-        lgAdvanceCandidateRef.current = null;
-      };
-    }
-
-    lgAdvanceCandidateRef.current = null;
 
     if (Hls.isSupported()) {
       const hls = new Hls({
@@ -299,7 +229,7 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
         hlsRef.current = null;
       }
     };
-  }, [activeServer, mirrorIdx, activeEngine, useEmbedOnly, attemptSeq, destroyPlayback]);
+  }, [activeServer, mirrorIdx, useEmbedOnly, attemptSeq, destroyPlayback]);
 
   useEffect(() => {
     if (isWebOsRuntime()) return;
@@ -411,14 +341,6 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
     scheduleHideControls();
   };
 
-  const handleEngineSwap = () => {
-    const next: PlayerEngine = activeEngine === 'web' ? 'lg-hardware' : 'web';
-    setActiveEngine(next);
-    onSwitchEngine(next);
-    setError(null);
-    scheduleHideControls();
-  };
-
   const title =
     match.homeName && match.awayName ? `${match.homeName} vs ${match.awayName}` : 'Live Match';
 
@@ -476,9 +398,6 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
             setLoading(false);
           }}
           onError={() => {
-            if (activeEngine === 'lg-hardware' && lgAdvanceCandidateRef.current?.()) {
-              return;
-            }
             if (!loading) {
               setError('Stream unavailable.');
               setBuffering(false);
@@ -530,20 +449,6 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
                   <span>Next Server</span>
                 </button>
               )}
-              <button
-                type="button"
-                data-focusable="true"
-                data-focus-scale="subtle"
-                onClick={handleEngineSwap}
-                className="zen-btn-secondary m-[0.375rem] flex h-[2.75rem] items-center px-[1.25rem] text-[0.875rem] font-medium"
-              >
-                {activeEngine === 'web' ? (
-                  <Cpu className="mr-[0.5rem] h-[1.0625rem] w-[1.0625rem] text-[#D4AF37]" />
-                ) : (
-                  <Globe className="mr-[0.5rem] h-[1.0625rem] w-[1.0625rem] text-[#D4AF37]" />
-                )}
-                <span>{activeEngine === 'web' ? 'LG Hardware' : 'Web Player'}</span>
-              </button>
               <button
                 type="button"
                 data-focusable="true"

@@ -4,7 +4,6 @@ import type {
   AppSettings,
   FavoriteCategory,
   MatchServer,
-  PlayerEngine,
   SportMatch,
   StalkerMediaItem,
   StalkerPortal,
@@ -146,7 +145,6 @@ interface MatchesViewProps {
     item: StalkerMediaItem,
     playlist: StalkerMediaItem[]
   ) => void;
-  onSwitchEngine: (engine: PlayerEngine) => void;
   onNotify: (msg: string) => void;
   onModalActiveChange?: (active: boolean) => void;
 }
@@ -156,7 +154,6 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
   portals,
   favoriteCategories,
   onPlayStalkerChannel,
-  onSwitchEngine,
   onNotify,
   onModalActiveChange,
 }) => {
@@ -683,8 +680,6 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
           initialServerIndex={activePlayback.initialServerIndex}
           embedUrl={activePlayback.embedUrl}
           embedReferer={activePlayback.embedReferer}
-          settings={settings}
-          onSwitchEngine={onSwitchEngine}
           onClose={closePlayer}
         />
       )}
