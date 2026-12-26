@@ -11,6 +11,13 @@ import {
   shouldSuppressOkAction,
 } from './dpad';
 import {
+  isCacheableUpstreamUrl,
+  makeFavoriteCategoryCacheKey,
+  makePortalCategoryCacheKey,
+  makeStreamCacheKey,
+} from './persistentCache';
+import { resolveFavoriteArtworkUrl } from './favoritesCache';
+import {
   applyFreshTokenParamsToUrl,
   buildVodSyntheticCmdCandidates,
   computeRangeResumeAction,
@@ -568,6 +575,55 @@ describe('VOD silent token recovery helpers', () => {
 
     const otherHost = 'http://other.net/hls/seg_1.ts?play_token=OLD';
     assert.equal(applyFreshTokenParamsToUrl(otherHost, fresh), otherHost);
+  });
+});
+
+describe('favoritesCache (canonical cache keys & artwork URL parity)', () => {
+  it('generates consistent portal and favorite category cache keys', () => {
+    assert.equal(makePortalCategoryCacheKey('p1', 'itv', 'cat7'), 'portal:p1:itv:cat7');
+    assert.equal(makeFavoriteCategoryCacheKey('p1_itv_cat7'), 'favcat:p1_itv_cat7');
+  });
+
+  it('resolves favorite artwork URLs identically for rendering and prefetching', () => {
+    const portal = {
+      id: 'p1',
+      name: 'Demo',
+      portalUrl: 'http://example.com/c/',
+      endpointUrl: 'http://example.com/portal.php',
+      macAddress: '00:1A:79:11:22:33',
+      serialNumber: '',
+      deviceId: '',
+      lastToken: null,
+      createdAt: 1,
+    };
+    const inlineSvg = 'data:image/svg+xml,%3Csvg/%3E';
+    assert.equal(resolveFavoriteArtworkUrl(inlineSvg, portal, false, 'itv'), inlineSvg);
+    assert.equal(resolveFavoriteArtworkUrl('./brand/logo.png', portal, false, 'itv'), './brand/logo.png');
+    assert.equal(resolveFavoriteArtworkUrl(null, portal, false, 'itv'), null);
+
+    const stalkerLogo = resolveFavoriteArtworkUrl('http://cdn.example.com/ch1.png', portal, false, 'itv');
+    assert.ok(stalkerLogo && stalkerLogo.includes('00%3A1A%3A79%3A11%3A22%3A33'));
+
+    const m3uLogo = resolveFavoriteArtworkUrl('http://cdn.example.com/ch2.png', portal, true, 'itv');
+    assert.ok(m3uLogo && m3uLogo.includes('00%3A1A%3A79%3A00%3A00%3A00'));
+
+    const vodPoster = resolveFavoriteArtworkUrl('http://cdn.example.com/m1.jpg', portal, false, 'vod');
+    assert.ok(vodPoster && vodPoster.includes('kind=poster'));
+  });
+
+  it('generates canonical stream cache keys and accepts only external http(s) upstream URLs', () => {
+    assert.equal(makeStreamCacheKey('p1', 'itv', 'ch42'), 'p1|itv|ch42|0');
+    assert.equal(makeStreamCacheKey('p1', 'vod', 'm99', 2), 'p1|vod|m99|2');
+
+    assert.equal(isCacheableUpstreamUrl('http://cdn.example.com/live/42.m3u8'), true);
+    assert.equal(isCacheableUpstreamUrl('https://stream.example.org/movie/99.mkv?play_token=abc'), true);
+    assert.equal(isCacheableUpstreamUrl('http://localhost:3000/api/stalker/stream/abc/index.m3u8'), false);
+    assert.equal(isCacheableUpstreamUrl('http://127.0.0.1:8080/api/vod/stream/abc/media.mkv'), false);
+    assert.equal(isCacheableUpstreamUrl('http://0.0.0.0/stream.ts'), false);
+    assert.equal(isCacheableUpstreamUrl('/api/stalker/stream/abc/index.m3u8'), false);
+    assert.equal(isCacheableUpstreamUrl(''), false);
+    assert.equal(isCacheableUpstreamUrl(null), false);
+    assert.equal(isCacheableUpstreamUrl(undefined), false);
   });
 });
 

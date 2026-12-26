@@ -1687,7 +1687,7 @@ function resolveBestStream(rawUrl, portal, mediaType, hlsMode) {
       return Promise.resolve({
         url: confirmedTsUrl || revertToTsIfLivePlay(rawUrl),
         streamKind: 'mpegts',
-        strategy: 'fallback-mpegts',
+        strategy: confirmedTsUrl ? 'confirmed-mpegts' : 'fallback-mpegts',
       });
     }
     const c = candidates[idx++];
@@ -1911,7 +1911,15 @@ function startProxyServer(onReady) {
         const mediaType = b.mediaType === 'vod' ? 'vod' : 'itv';
         const hlsMode = Boolean(b.hlsMode);
         const stalkerhek = Boolean(b.stalkerhekEnabled);
-        return createStreamLink(b.portal, mediaType, b.cmd, b.seriesNumber, b.streamId, hlsMode).then(function (linkRes) {
+        const cachedHint = b.cachedUpstreamUrl ? String(b.cachedUpstreamUrl).trim() : '';
+        const canUseCached =
+          (stalkerhek || hlsMode) &&
+          /^https?:\/\//i.test(cachedHint) &&
+          !/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::|\/|$)/i.test(cachedHint);
+        const linkPromise = canUseCached
+          ? Promise.resolve({ url: cachedHint, portal: b.portal })
+          : createStreamLink(b.portal, mediaType, b.cmd, b.seriesNumber, b.streamId, hlsMode);
+        return linkPromise.then(function (linkRes) {
           if (!stalkerhek && !hlsMode) {
             const isHls = /\.m3u8?(\?|$)/i.test(linkRes.url);
             return sendJson(res, 200, {
@@ -1925,10 +1933,21 @@ function startProxyServer(onReady) {
             });
           }
           return resolveBestStream(linkRes.url, linkRes.portal, mediaType, hlsMode).then(function (best) {
+            if (canUseCached && mediaType === 'itv' && best.strategy === 'fallback-mpegts') {
+              return createStreamLink(b.portal, mediaType, b.cmd, b.seriesNumber, b.streamId, hlsMode).then(function (freshLink) {
+                return resolveBestStream(freshLink.url, freshLink.portal, mediaType, hlsMode).then(function (freshBest) {
+                  return { linkRes: freshLink, best: freshBest };
+                });
+              });
+            }
+            return { linkRes: linkRes, best: best };
+          }).then(function (pair) {
+            const finalLinkRes = pair.linkRes;
+            const best = pair.best;
             const sid = crypto.randomBytes(10).toString('hex');
             const session = {
               id: sid,
-              portal: linkRes.portal,
+              portal: finalLinkRes.portal,
               mediaType: mediaType,
               cmd: b.cmd,
               seriesNumber: b.seriesNumber,
@@ -1971,7 +1990,7 @@ function startProxyServer(onReady) {
               usedStalkerhek: stalkerhek,
               usedHlsMode: hlsMode,
               hlsStrategy: best.strategy,
-              portalToken: linkRes.portal.lastToken,
+              portalToken: finalLinkRes.portal.lastToken,
             });
           });
         });
@@ -2111,6 +2130,12 @@ function startProxyServer(onReady) {
       return readJsonBody(req).then(function (b) {
         const directUrl = b && b.directUrl ? String(b.directUrl).trim() : '';
         const isDirect = Boolean(directUrl && /^https?:\/\//i.test(directUrl));
+        const cachedHint = b && b.cachedUpstreamUrl ? String(b.cachedUpstreamUrl).trim() : '';
+        const canUseCached =
+          !isDirect &&
+          !(b && b.forceFresh) &&
+          /^https?:\/\//i.test(cachedHint) &&
+          !/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::|\/|$)/i.test(cachedHint);
         if (!isDirect && (!b || !b.portal)) throw new Error('Missing portal configuration');
         if (!isDirect && !b.cmd && !b.movieId) throw new Error('Missing VOD command or movie ID');
         const mediaType = 'vod';
@@ -2122,7 +2147,14 @@ function startProxyServer(onReady) {
               subtitleUrl: null,
               portal: portalObj,
             })
-          : resolveVodPlaybackUrlWebOs({
+          : canUseCached
+            ? Promise.resolve({
+                url: repairPlayUrl(cachedHint, portalObj.macAddress || '', b.streamId || '', false),
+                streamKind: /\.m3u8?(\?|$)/i.test(cachedHint) ? 'hls' : 'file',
+                subtitleUrl: null,
+                portal: portalObj,
+              })
+            : resolveVodPlaybackUrlWebOs({
               portal: portalObj,
               mediaType: mediaType,
               cmd: b.cmd || '',

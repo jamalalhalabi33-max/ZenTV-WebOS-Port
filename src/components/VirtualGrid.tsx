@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 interface VirtualGridProps<T> {
   items: T[];
@@ -57,15 +57,15 @@ export function VirtualGrid<T>({
 }: VirtualGridProps<T>): React.ReactElement {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const [layout, setLayout] = useState(() => ({
-    width: 1000,
-    viewportHeight: 720,
+    width: typeof window !== 'undefined' ? Math.max(320, window.innerWidth - 260) : 1000,
+    viewportHeight: typeof window !== 'undefined' ? window.innerHeight : 720,
     offsetTop: 0,
-    rootPx: 16,
+    rootPx: getRootFontSize(),
   }));
   const [scrollTop, setScrollTop] = useState(0);
   const scrolledToInitialRef = useRef<string | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const wrapper = wrapperRef.current;
     if (!wrapper) return;
     const scroller = (scrollContainerRef && scrollContainerRef.current) || findScrollAncestor(wrapper);
@@ -138,8 +138,8 @@ export function VirtualGrid<T>({
   const totalRows = Math.ceil(items.length / cols);
   const totalHeight = totalRows > 0 ? totalRows * rowHeightPx + (totalRows - 1) * gapPx : 0;
 
-  // Scroll immediately to recalled Back-navigation item and sync scrollTop state so it mounts right away
-  useEffect(() => {
+  // Scroll immediately to recalled Back-navigation item before paint so cards never jump mid-transition
+  useLayoutEffect(() => {
     if (!initialFocusKey || !getFocusKey || scrolledToInitialRef.current === initialFocusKey) return;
     const wrapper = wrapperRef.current;
     if (!wrapper || items.length === 0) return;

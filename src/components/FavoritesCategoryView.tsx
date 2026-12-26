@@ -14,6 +14,7 @@ import { fetchAllCategoryItems } from '../lib/fetchAllCategoryItems';
 import {
   getCachedList,
   getCachedListSync,
+  makeFavoriteCategoryCacheKey,
   prefetchLogos,
   saveCachedList,
 } from '../lib/persistentCache';
@@ -34,11 +35,6 @@ interface FavoritesCategoryViewProps {
   onBackToFavorites: () => void;
 }
 
-const favCatListCache = new Map<
-  string,
-  { items: StalkerMediaItem[]; totalItems: number }
->();
-
 const FavCatChannelCard: React.FC<{
   item: StalkerMediaItem;
   imgUrl: string | null;
@@ -56,23 +52,28 @@ const FavCatChannelCard: React.FC<{
       data-focus-key={focusKey}
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
+      data-favcat-channel-card="true"
       {...handlers}
-      className={`relative flex h-[4.25rem] w-full items-center rounded-[1.25rem] border px-[0.6875rem] py-[0.5rem] text-left ${
+      className={`relative flex h-[11.5rem] w-full flex-col items-center rounded-[1.25rem] border px-[0.625rem] pb-[0.625rem] pt-[0.625rem] text-center ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
-      <div className="flex h-[2.75rem] w-[2.75rem] shrink-0 items-center justify-center overflow-hidden rounded-[0.625rem] border border-[#2C2C2C] bg-[#141311] p-[0.25rem]">
+      <div
+        data-logo-stage="true"
+        className="flex h-[7.25rem] w-full shrink-0 items-center justify-center overflow-hidden rounded-[0.875rem] border border-[#2C2C2C] bg-[#141311] p-[0.5rem]"
+      >
         <MediaImage src={imgUrl} alt={item.name} mediaType="itv" fit="contain" cacheScope="channel" />
       </div>
-      <div
-        className={`font-arabic ml-[0.6875rem] line-clamp-2 min-w-0 flex-1 text-[0.84375rem] font-bold leading-[1.15] text-[#F4F1EA] ${
-          isFav ? 'pr-[1.25rem]' : 'pr-[0.25rem]'
-        }`}
-      >
-        {item.name}
+      <div className="mt-[0.5rem] flex w-full flex-1 items-center justify-center px-[0.25rem]">
+        <div className="font-arabic line-clamp-2 text-center text-[0.9375rem] font-bold leading-[1.18] text-[#F4F1EA]">
+          {item.name}
+        </div>
       </div>
       {isFav && (
-        <span aria-hidden="true" className="absolute right-[0.625rem] top-[0.5rem]">
+        <span
+          aria-hidden="true"
+          className="absolute right-[0.625rem] top-[0.625rem] flex h-[1.5rem] w-[1.5rem] items-center justify-center rounded-[0.4375rem] border border-[#D4AF37] bg-[#262215]"
+        >
           <ZenStarFilledIcon className="h-[0.875rem] w-[0.875rem] text-[#D4AF37]" />
         </span>
       )}
@@ -104,7 +105,7 @@ const FavCatPosterCard: React.FC<{
       }`}
     >
       <div className="zen-logo-vignette flex h-[10.875rem] w-full shrink-0 items-center justify-center overflow-hidden p-[0.125rem]">
-        <MediaImage src={imgUrl} alt={item.name} mediaType={mediaType} fit="contain" cacheScope="poster" />
+        <MediaImage src={imgUrl} alt={item.name} mediaType={mediaType} fit="contain" cacheScope="channel" />
       </div>
       <div className="mt-[0.5rem] flex w-full flex-1 flex-col justify-center px-[0.25rem]">
         <div className="font-arabic line-clamp-2 text-center text-[0.8125rem] font-bold leading-[1.12] text-[#F4F1EA]">
@@ -133,9 +134,20 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
   onToggleFavorite,
   onBackToFavorites,
 }) => {
-  const [items, setItems] = useState<StalkerMediaItem[]>([]);
-  const [totalItems, setTotalItems] = useState(0);
-  const [loading, setLoading] = useState(false);
+  const initialCache = useMemo(() => {
+    if (searchQuery.trim()) return null;
+    return getCachedListSync(makeFavoriteCategoryCacheKey(favCategory.id));
+  }, [favCategory.id, searchQuery]);
+
+  const [items, setItems] = useState<StalkerMediaItem[]>(() =>
+    initialCache && initialCache.items.length > 0 ? initialCache.items : []
+  );
+  const [totalItems, setTotalItems] = useState<number>(() =>
+    initialCache && initialCache.items.length > 0 ? initialCache.totalItems : 0
+  );
+  const [loading, setLoading] = useState<boolean>(
+    () => !(initialCache && initialCache.items.length > 0)
+  );
   const [error, setError] = useState<string | null>(null);
 
   const reqIdRef = useRef(0);
@@ -157,31 +169,27 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
     async (forceRefresh = false) => {
       const myReq = ++reqIdRef.current;
       const trimmedSearch = searchQuery.trim();
-      const cacheKey = `favcat:${favCategory.id}`;
+      const cacheKey = makeFavoriteCategoryCacheKey(favCategory.id);
+
+      const imgKind = favCategory.mediaType === 'vod' ? 'poster' : 'logo';
 
       if (!trimmedSearch && !forceRefresh) {
-        const memCached = favCatListCache.get(cacheKey) || getCachedListSync(cacheKey);
+        const memCached = getCachedListSync(cacheKey);
         if (memCached && memCached.items.length > 0) {
-          favCatListCache.set(cacheKey, memCached);
           setItems(memCached.items);
           setTotalItems(memCached.totalItems);
           setLoading(false);
-          if (favCategory.mediaType === 'itv') {
-            prefetchLogos(memCached.items.map((it) => getProxiedImageUrl(it.logoUrl, portal, 'logo')), 'channel');
-          }
+          prefetchLogos(memCached.items.map((it) => getProxiedImageUrl(it.logoUrl, portal, imgKind)), 'channel');
           waitAndFocus({ focusKey: recallFocus(scopeKey), selector: '[data-focus-default="true"]' });
           return;
         }
         const persisted = await getCachedList(cacheKey);
         if (myReq !== reqIdRef.current) return;
         if (persisted && persisted.items.length > 0) {
-          favCatListCache.set(cacheKey, persisted);
           setItems(persisted.items);
           setTotalItems(persisted.totalItems);
           setLoading(false);
-          if (favCategory.mediaType === 'itv') {
-            prefetchLogos(persisted.items.map((it) => getProxiedImageUrl(it.logoUrl, portal, 'logo')), 'channel');
-          }
+          prefetchLogos(persisted.items.map((it) => getProxiedImageUrl(it.logoUrl, portal, imgKind)), 'channel');
           waitAndFocus({ focusKey: recallFocus(scopeKey), selector: '[data-focus-default="true"]' });
           return;
         }
@@ -220,11 +228,8 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
         setTotalItems(finalTotal);
 
         if (!trimmedSearch) {
-          favCatListCache.set(cacheKey, { items: nextItems, totalItems: finalTotal });
           saveCachedList(cacheKey, nextItems, finalTotal);
-          if (favCategory.mediaType === 'itv') {
-            prefetchLogos(nextItems.map((it) => getProxiedImageUrl(it.logoUrl, portal, 'logo')), 'channel');
-          }
+          prefetchLogos(nextItems.map((it) => getProxiedImageUrl(it.logoUrl, portal, imgKind)), 'channel');
         }
 
         if (!focusedFirst) {
@@ -245,9 +250,13 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
   );
 
   useEffect(() => {
+    if (!searchQuery.trim()) {
+      void loadList(false);
+      return;
+    }
     const timer = window.setTimeout(() => {
       void loadList(false);
-    }, searchQuery.trim() ? 240 : 0);
+    }, 240);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [favCategory.id, searchQuery]);
@@ -255,7 +264,7 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
   const { visibleItems } = useMemo(() => {
     let base = items;
     if (searchQuery.trim()) {
-      const cached = favCatListCache.get(`favcat:${favCategory.id}`);
+      const cached = getCachedListSync(makeFavoriteCategoryCacheKey(favCategory.id));
       if (!cached || cached.items.length === 0) {
         base = filterAndRank(items, searchQuery, (it) => it.name);
       } else {
@@ -367,10 +376,10 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
 
         {loading && visibleItems.length === 0 ? (
           <ZenSkeletonCards
-            count={favCategory.mediaType === 'itv' ? 12 : 8}
+            count={favCategory.mediaType === 'itv' ? 6 : 8}
             columnsClass={favCategory.mediaType === 'itv' ? 'grid-cols-3' : 'grid-cols-4'}
-            heightClass={favCategory.mediaType === 'itv' ? 'h-[4.25rem]' : 'h-[14rem]'}
-            gapClass={favCategory.mediaType === 'itv' ? 'gap-[0.5rem]' : 'gap-[0.75rem]'}
+            heightClass={favCategory.mediaType === 'itv' ? 'h-[11.5rem]' : 'h-[14rem]'}
+            gapClass="gap-[0.75rem]"
             label={`Loading ${heading}`}
           />
         ) : visibleItems.length === 0 ? (
@@ -380,10 +389,10 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
         ) : favCategory.mediaType === 'itv' ? (
           <VirtualGrid
             items={visibleItems}
-            rowHeightRem={4.25}
-            gapRem={0.5}
+            rowHeightRem={11.5}
+            gapRem={0.75}
             scrollContainerRef={scrollRef}
-            getColumns={(_px, dp) => ((dp ?? 738) >= 680 ? 3 : (dp ?? 738) >= 400 ? 2 : 1)}
+            getColumns={(_px, dp) => ((dp ?? 738) >= 680 ? 3 : (dp ?? 738) >= 420 ? 2 : 1)}
             getItemKey={(item) => `${item.id}_${item.cmd}`}
             getFocusKey={(item) => `favcat-item:${item.id}:${item.seriesNumber || 0}`}
             initialFocusKey={recallFocus(scopeKey)}

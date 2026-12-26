@@ -318,6 +318,7 @@ export async function resolveStream(
     cmd: string;
     seriesNumber?: number;
     streamId?: string;
+    cachedUpstreamUrl?: string;
   },
   settings: Pick<AppSettings, 'hlsModeEnabled' | 'stalkerhekEnabled'>
 ): Promise<ResolvedStreamInfo> {
@@ -343,6 +344,7 @@ export async function resolveVodStream(params: {
   mediaType: StalkerMediaType;
   cmd: string;
   directUrl?: string;
+  cachedUpstreamUrl?: string;
   movieId?: string;
   seriesNumber?: number;
   streamId?: string;

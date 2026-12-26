@@ -479,6 +479,7 @@ export async function createVodSession(params: {
   mediaType: Exclude<StalkerMediaType, 'itv'>;
   cmd: string;
   directUrl?: string;
+  cachedUpstreamUrl?: string;
   movieId?: string;
   seriesNumber?: number;
   streamId?: string;
@@ -490,6 +491,13 @@ export async function createVodSession(params: {
 
   const directClean = (params.directUrl || '').trim();
   const isDirect = Boolean(directClean && /^https?:\/\//i.test(directClean));
+  const cachedClean = (params.cachedUpstreamUrl || '').trim();
+  const canUseCached = Boolean(
+    !isDirect &&
+      !params.forceFresh &&
+      cachedClean &&
+      isValidResolvedVodUrl(cachedClean)
+  );
 
   let resolvedUrl: string;
   let streamKind: 'file' | 'hls';
@@ -499,6 +507,10 @@ export async function createVodSession(params: {
   if (isDirect) {
     await assertSafeExternalUrl(directClean);
     resolvedUrl = repairPlayEndpointUrl(directClean, params.portal.macAddress || '', params.streamId || '', false);
+    streamKind = /\.m3u8?(\?|$)/i.test(resolvedUrl) ? 'hls' : 'file';
+  } else if (canUseCached) {
+    await assertSafeExternalUrl(cachedClean);
+    resolvedUrl = repairPlayEndpointUrl(cachedClean, params.portal.macAddress || '', params.streamId || '', false);
     streamKind = /\.m3u8?(\?|$)/i.test(resolvedUrl) ? 'hls' : 'file';
   } else {
     const resolved = await resolveVodPlaybackUrl({

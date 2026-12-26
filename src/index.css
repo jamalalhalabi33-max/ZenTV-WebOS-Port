@@ -450,11 +450,11 @@ textarea[data-focusable="true"]:focus {
   background-color: var(--zen-bronze);
 }
 
-/* ZenMotion compositor-only animations (Chromium 68 friendly, zero layout thrash) */
+/* ZenMotion compositor-only animations (Chromium 68 friendly: translate3d + opacity only, zero scale blur/re-raster) */
 @keyframes zenFadeIn {
   from {
-    opacity: 0.25;
-    transform: translate3d(0, 0.5rem, 0);
+    opacity: 0;
+    transform: translate3d(0, 0.375rem, 0);
   }
   to {
     opacity: 1;
@@ -462,23 +462,23 @@ textarea[data-focusable="true"]:focus {
   }
 }
 
-/* 1:1 ZenMotion.animateDrillOpen (230ms, shift 16dp -> 0, scale 0.985 -> 1, alpha 0.25 -> 1) */
+/* Smooth GPU-composited category drill-in (no scale() to avoid text/image blur-snap & frame drops on webOS 5.x) */
 @keyframes zenDrillIn {
   from {
-    opacity: 0.25;
-    transform: translate3d(1rem, 0, 0) scale(0.985);
+    opacity: 0;
+    transform: translate3d(1.5rem, 0, 0);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: translate3d(0, 0, 0);
   }
 }
 
-/* 1:1 ZenMotion.animateButtonPopIn (180ms, shift -8dp -> 0, alpha 0 -> 1) */
+/* Subtle header back-button settle synchronized with zenDrillIn (never fights parent direction) */
 @keyframes zenBackPopIn {
   from {
     opacity: 0;
-    transform: translate3d(-0.5rem, 0, 0);
+    transform: translate3d(-0.25rem, 0, 0);
   }
   to {
     opacity: 1;
@@ -489,8 +489,8 @@ textarea[data-focusable="true"]:focus {
 /* Directional top-level tab switches */
 @keyframes zenTabEnterDown {
   from {
-    opacity: 0.2;
-    transform: translate3d(0, 0.75rem, 0);
+    opacity: 0;
+    transform: translate3d(0, 0.625rem, 0);
   }
   to {
     opacity: 1;
@@ -500,8 +500,8 @@ textarea[data-focusable="true"]:focus {
 
 @keyframes zenTabEnterUp {
   from {
-    opacity: 0.2;
-    transform: translate3d(0, -0.75rem, 0);
+    opacity: 0;
+    transform: translate3d(0, -0.625rem, 0);
   }
   to {
     opacity: 1;
@@ -596,23 +596,33 @@ textarea[data-focusable="true"]:focus {
 }
 
 .zen-fade-in {
-  animation: zenFadeIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: zenFadeIn 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
 }
 
 .zen-drill-in {
-  animation: zenDrillIn 230ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: zenDrillIn 260ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
 }
 
 .zen-back-pop-in {
-  animation: zenBackPopIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: zenBackPopIn 220ms cubic-bezier(0.22, 1, 0.36, 1) 30ms backwards;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
 }
 
 .zen-tab-enter-down {
-  animation: zenTabEnterDown 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: zenTabEnterDown 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
 }
 
 .zen-tab-enter-up {
-  animation: zenTabEnterUp 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: zenTabEnterUp 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
 }
 
 .zen-matches-ball-spin {

@@ -10,11 +10,12 @@ import {
 } from './matchesSchedule';
 
 const DB_NAME = 'zentv_cache_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_CATEGORIES = 'categories';
 const STORE_LISTS = 'lists';
 const STORE_MATCHES = 'matches';
 const STORE_LOGOS = 'logos';
+const STORE_STREAMS = 'streams';
 const CLEANUP_CUTOFF_LS_KEY = 'zentv_matches_cleanup_cutoff_v1';
 const MATCHES_RECORD_KEY = 'daily';
 const MAX_LOGO_PREFETCH_CONCURRENCY = 4;
@@ -42,16 +43,26 @@ interface StoredLogoRecord {
   updatedAt: number;
 }
 
-// Synchronous hot in-memory mirrors so cached categories/lists/logos render on frame 0 with zero flicker
+export interface CachedStreamEntry {
+  key: string;
+  upstreamUrl: string;
+  streamKind: 'hls' | 'mpegts' | 'file';
+  cmd: string;
+  updatedAt: number;
+}
+
+// Synchronous hot in-memory mirrors so cached categories/lists/logos/streams render & resolve on frame 0
 const memCategories = new Map<string, StalkerCategory[]>();
 const memLists = new Map<string, CachedListEntry>();
 const memChannelLogos = new Map<string, string>();
 const memTeamLogos = new Map<string, string>();
+const memStreams = new Map<string, CachedStreamEntry>();
 const inflightLogos = new Map<string, Promise<string | null>>();
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 let hydratedChannel = false;
 let hydratedTeam = false;
+let hydratedStreams = false;
 
 function getLogoMap(scope: LogoScope): Map<string, string> {
   return scope === 'team' ? memTeamLogos : memChannelLogos;
@@ -102,6 +113,9 @@ function openCacheDb(): Promise<IDBDatabase | null> {
         }
         if (!db.objectStoreNames.contains(STORE_LOGOS)) {
           db.createObjectStore(STORE_LOGOS, { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains(STORE_STREAMS)) {
+          db.createObjectStore(STORE_STREAMS, { keyPath: 'key' });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -201,6 +215,18 @@ export function saveCachedCategories(key: string, categories: StalkerCategory[])
 // Full Category Lists Cache
 // ---------------------------------------------------------------------------
 
+export function makePortalCategoryCacheKey(
+  portalId: string,
+  mediaType: string,
+  categoryId: string
+): string {
+  return `portal:${portalId}:${mediaType}:${categoryId}`;
+}
+
+export function makeFavoriteCategoryCacheKey(favCategoryId: string): string {
+  return `favcat:${favCategoryId}`;
+}
+
 export function getCachedListSync(key: string): CachedListEntry | null {
   return memLists.get(key) || null;
 }
@@ -224,6 +250,103 @@ export function saveCachedList(key: string, items: StalkerMediaItem[], totalItem
   };
   memLists.set(key, entry);
   void idbPut(STORE_LISTS, key, entry);
+}
+
+export function deleteCachedList(key: string): void {
+  memLists.delete(key);
+  void idbDelete(STORE_LISTS, key);
+}
+
+// ---------------------------------------------------------------------------
+// Persistent Stream URL Cache (original upstream URLs — proxy/HLS still wrap them!)
+// ---------------------------------------------------------------------------
+
+export function makeStreamCacheKey(
+  portalId: string,
+  mediaType: string,
+  itemId: string,
+  seriesNumber?: number
+): string {
+  return `${portalId}|${mediaType}|${itemId}|${seriesNumber || 0}`;
+}
+
+/**
+ * Pure check ensuring only real external HTTP(S) upstream stream URLs are cached —
+ * never ephemeral localhost proxy URLs or relative `/api/...` session routes.
+ */
+export function isCacheableUpstreamUrl(url: string | null | undefined): boolean {
+  const clean = String(url || '').trim();
+  if (!clean) return false;
+  if (!/^https?:\/\//i.test(clean)) return false;
+  if (/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::|\/|$)/i.test(clean)) return false;
+  return true;
+}
+
+export async function hydrateCachedStreams(): Promise<void> {
+  if (hydratedStreams) return;
+  hydratedStreams = true;
+  const db = await openCacheDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_STREAMS, 'readonly');
+      const req = tx.objectStore(STORE_STREAMS).openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const val = cursor.value as CachedStreamEntry | undefined;
+        if (val && val.key && isCacheableUpstreamUrl(val.upstreamUrl)) {
+          memStreams.set(val.key, val);
+        }
+        cursor.continue();
+      };
+      req.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export function getCachedStreamUrlSync(key: string): CachedStreamEntry | null {
+  return memStreams.get(key) || null;
+}
+
+export async function getCachedStreamUrl(key: string): Promise<CachedStreamEntry | null> {
+  const mem = memStreams.get(key);
+  if (mem && isCacheableUpstreamUrl(mem.upstreamUrl)) return mem;
+  const stored = await idbGet<CachedStreamEntry>(STORE_STREAMS, key);
+  if (stored && isCacheableUpstreamUrl(stored.upstreamUrl)) {
+    memStreams.set(key, stored);
+    return stored;
+  }
+  return null;
+}
+
+export function saveCachedStreamUrl(params: {
+  key: string;
+  upstreamUrl: string | null | undefined;
+  streamKind: 'hls' | 'mpegts' | 'file';
+  cmd: string;
+}): void {
+  const clean = String(params.upstreamUrl || '').trim();
+  if (!isCacheableUpstreamUrl(clean)) return;
+  const entry: CachedStreamEntry = {
+    key: params.key,
+    upstreamUrl: clean,
+    streamKind: params.streamKind,
+    cmd: params.cmd,
+    updatedAt: Date.now(),
+  };
+  memStreams.set(params.key, entry);
+  void idbPut(STORE_STREAMS, null, entry);
+}
+
+export function deleteCachedStreamUrl(key: string): void {
+  memStreams.delete(key);
+  void idbDelete(STORE_STREAMS, key);
 }
 
 // ---------------------------------------------------------------------------

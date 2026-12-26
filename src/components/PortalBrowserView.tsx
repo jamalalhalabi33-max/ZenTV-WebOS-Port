@@ -440,9 +440,13 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
 
   useEffect(() => {
     if (!section || !activeCategory) return;
+    if (!searchQuery.trim()) {
+      void loadList(false);
+      return;
+    }
     const timer = window.setTimeout(() => {
       void loadList(false);
-    }, searchQuery.trim() ? 260 : 0);
+    }, 260);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section, activeCategory?.id, searchQuery]);
@@ -528,9 +532,22 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
   const handleOpenCategory = useCallback(
     (cat: StalkerCategory) => {
       rememberFocus(catsScopeKey, `cat:${cat.id}`);
+      const cacheKey = `portal:${portal.id}:${section}:${cat.id}`;
+      const memCached = !searchQuery.trim() ? listCache.get(cacheKey) || getCachedListSync(cacheKey) : null;
+      setError(null);
+      if (memCached && memCached.items.length > 0) {
+        listCache.set(cacheKey, memCached);
+        setItems(memCached.items);
+        setTotalItems(memCached.totalItems);
+        setLoadingItems(false);
+      } else {
+        setItems([]);
+        setTotalItems(0);
+        setLoadingItems(true);
+      }
       setActiveCategory(cat);
     },
-    [catsScopeKey]
+    [catsScopeKey, portal.id, section, searchQuery]
   );
 
   const handleItemActivate = useCallback(
@@ -572,7 +589,10 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
   // === VIEW 1: Section Chooser (1:1 item_stalker_section_card.xml — Live TV & Movies) ===
   if (!section) {
     return (
-      <div className="zen-drill-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]">
+      <div
+        key={`section-chooser-${portal.id}`}
+        className="zen-drill-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]"
+      >
         <div className="mb-[0.625rem] flex min-h-[2.875rem] shrink-0 items-center">
           <button
             type="button"
@@ -628,7 +648,10 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
   // === VIEW 2: Categories Screen (2 columns matching Android getPlaylistAndCategorySpanCount) ===
   if (!activeCategory) {
     return (
-      <div className="zen-drill-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]">
+      <div
+        key={`cats-${portal.id}-${section}`}
+        className="zen-drill-in flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]"
+      >
         <div className="mb-[0.625rem] flex min-h-[2.875rem] shrink-0 items-center justify-between">
           <div className="flex min-w-0 flex-1 items-center">
             <button

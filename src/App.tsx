@@ -26,9 +26,20 @@ import { filterAndRank } from './lib/searchMatcher';
 import { buildIosSquirclePath } from './lib/squircle';
 import {
   clearTeamLogosAndMatchesIfPast2pm,
+  deleteCachedList,
   hydrateCachedLogos,
+  hydrateCachedStreams,
+  isCacheableUpstreamUrl,
+  makeFavoriteCategoryCacheKey,
+  makeStreamCacheKey,
   prefetchLogos,
+  saveCachedStreamUrl,
 } from './lib/persistentCache';
+import {
+  resolveFavoriteArtworkUrl,
+  warmAllFavoriteCategories,
+  warmFavoriteCategoryCache,
+} from './lib/favoritesCache';
 import {
   calcFocusPillDurationMs,
   calcSlidingPillDurationMs,
@@ -172,22 +183,26 @@ const FavItemCard: React.FC<FavItemCardProps> = React.memo(({ fav, imgUrl, isDef
       data-focus-key={`favitem:${fav.id}`}
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant="gold"
+      data-fav-item-card="true"
       {...handlers}
-      className="relative flex min-h-[10.75rem] w-full flex-col items-center justify-center rounded-[1.25rem] border border-[#5C4A21] bg-[#1E1E1E] p-[0.875rem] text-center"
+      className="relative flex min-h-[13.25rem] w-full flex-col items-center justify-center rounded-[1.25rem] border border-[#5C4A21] bg-[#1E1E1E] p-[0.75rem] text-center"
     >
-      <div className="flex h-[6.75rem] w-[6.75rem] items-center justify-center overflow-hidden rounded-[0.75rem] bg-[#141311] p-[0.5rem]">
+      <div
+        data-logo-stage="true"
+        className="flex h-[8.25rem] w-full shrink-0 items-center justify-center overflow-hidden rounded-[0.875rem] border border-[#2C2C2C] bg-[#141311] p-[0.5rem]"
+      >
         <MediaImage
           src={imgUrl}
           alt={displayName}
           mediaType={fav.mediaType}
           fit="contain"
-          cacheScope={fav.mediaType === 'vod' ? 'poster' : 'channel'}
+          cacheScope="channel"
         />
       </div>
-      <div className="font-arabic mt-[0.625rem] line-clamp-2 min-h-[2.4rem] text-center text-[0.875rem] font-bold leading-snug text-[#F4F1EA]">
+      <div className="font-arabic mt-[0.625rem] line-clamp-2 min-h-[2.3rem] text-center text-[0.96875rem] font-bold leading-[1.18] text-[#F4F1EA]">
         {displayName}
       </div>
-      <div className="mt-[0.1875rem] max-w-full truncate text-[0.72rem] text-[#9E9B93]">
+      <div className="mt-[0.1875rem] max-w-full truncate text-[0.75rem] text-[#9E9B93]">
         <span>{fav.portalName}</span>
         <span className="mx-[0.3rem]" aria-hidden="true">·</span>
         <span>
@@ -196,9 +211,9 @@ const FavItemCard: React.FC<FavItemCardProps> = React.memo(({ fav, imgUrl, isDef
       </div>
       <span
         aria-hidden="true"
-        className="absolute right-[0.625rem] top-[0.625rem] flex h-[1.5rem] w-[1.5rem] items-center justify-center rounded-full bg-[#121212]/85"
+        className="absolute right-[0.625rem] top-[0.625rem] flex h-[1.5rem] w-[1.5rem] items-center justify-center rounded-[0.4375rem] border border-[#D4AF37] bg-[#262215]"
       >
-        <ZenStarFilledIcon className="h-[1.125rem] w-[1.125rem] text-[#D4AF37]" />
+        <ZenStarFilledIcon className="h-[0.9375rem] w-[0.9375rem] text-[#D4AF37]" />
       </span>
     </button>
   );
@@ -755,7 +770,11 @@ export default function App() {
     // Hydrate persistent caches & enforce daily 2:00 PM local cleanup for matches/team logos on app enter
     void (async () => {
       await clearTeamLogosAndMatchesIfPast2pm(Date.now());
-      await Promise.all([hydrateCachedLogos('channel'), hydrateCachedLogos('team')]);
+      await Promise.all([
+        hydrateCachedLogos('channel'),
+        hydrateCachedLogos('team'),
+        hydrateCachedStreams(),
+      ]);
     })();
     // Delay local proxy service handshake slightly so first frame paints & input stays instant on cold TV boot
     const bootTimer = window.setTimeout(() => {
@@ -764,21 +783,59 @@ export default function App() {
     return () => window.clearTimeout(bootTimer);
   }, []);
 
-  // Pre-cache logos for saved favorite channels so Favorites opens instantaneously
+  // Persistently pre-cache artwork & direct stream URLs for ALL saved favorite channels & movies after IDB hydration
   useEffect(() => {
     if (favorites.length === 0) return;
-    const urls: string[] = [];
-    for (let i = 0; i < favorites.length; i++) {
-      const f = favorites[i];
-      const raw = f.customLogoUrl !== undefined ? f.customLogoUrl : f.item.logoUrl;
-      const portal = portals.find((p) => p.id === f.portalId);
-      const proxied = getProxiedImageUrl(raw, portal);
-      if (proxied) urls.push(proxied);
-    }
-    if (urls.length > 0) {
-      prefetchLogos(urls, 'channel');
-    }
+    let cancelled = false;
+    void hydrateCachedLogos('channel').then(() => {
+      if (cancelled) return;
+      const urls: string[] = [];
+      for (let i = 0; i < favorites.length; i++) {
+        const f = favorites[i];
+        const isM3u = f.sourceKind === 'm3u' || Boolean(f.item.isDirectStream);
+        const raw = f.customLogoUrl !== undefined ? f.customLogoUrl : f.item.logoUrl;
+        const portal = isM3u ? undefined : portals.find((p) => p.id === f.portalId);
+        const resolved = resolveFavoriteArtworkUrl(raw, portal, isM3u, f.mediaType);
+        if (resolved) urls.push(resolved);
+        if (isCacheableUpstreamUrl(f.item.cmd)) {
+          const cleanCmd = f.item.cmd.trim();
+          const isHls = /\.m3u8?(\?|$)/i.test(cleanCmd);
+          const isFile = /\.(mp4|mkv|avi|mov|webm)(\?|$)/i.test(cleanCmd);
+          saveCachedStreamUrl({
+            key: makeStreamCacheKey(f.portalId, f.mediaType, f.item.movieId || f.item.id, f.item.seriesNumber),
+            upstreamUrl: cleanCmd,
+            streamKind: isHls ? 'hls' : isFile ? 'file' : 'mpegts',
+            cmd: cleanCmd,
+          });
+        }
+      }
+      if (urls.length > 0) {
+        prefetchLogos(urls, 'channel');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [favorites, portals]);
+
+  // Gently warm all saved favorite category lists & channel logos so Favorites opens instantly offline/online
+  useEffect(() => {
+    if (favoriteCategories.length === 0 || portals.length === 0) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void warmAllFavoriteCategories(favoriteCategories, portals, () => cancelled, (updated) => {
+        setPortals((prev) => {
+          const next = prev.map((p) => (p.id === updated.id ? updated : p));
+          savePortals(next);
+          return next;
+        });
+      });
+    }, 900);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [favoriteCategories, portals]);
 
   const handleSettingsChange = useCallback((next: AppSettings) => {
     setSettings(next);
@@ -899,14 +956,30 @@ export default function App() {
   const handleToggleFavoriteCategory = useCallback(
     (portal: StalkerPortal, category: StalkerCategory) => {
       if (category.isAllCategory) return;
+      const favCatId = `${portal.id}_${category.mediaType}_${category.id}`;
+      const exists = favoriteCategories.some(
+        (c) =>
+          c.portalId === portal.id &&
+          c.mediaType === category.mediaType &&
+          c.categoryId === category.id
+      );
+      const created: FavoriteCategory = {
+        id: favCatId,
+        portalId: portal.id,
+        portalName: portal.name,
+        mediaType: category.mediaType,
+        categoryId: category.id,
+        title: category.title,
+        createdAt: Date.now(),
+      };
       setFavoriteCategories((prev) => {
-        const exists = prev.some(
+        const alreadyInPrev = prev.some(
           (c) =>
             c.portalId === portal.id &&
             c.mediaType === category.mediaType &&
             c.categoryId === category.id
         );
-        const next = exists
+        const next = alreadyInPrev
           ? prev.filter(
               (c) =>
                 !(
@@ -915,29 +988,23 @@ export default function App() {
                   c.categoryId === category.id
                 )
             )
-          : [
-              {
-                id: `${portal.id}_${category.mediaType}_${category.id}`,
-                portalId: portal.id,
-                portalName: portal.name,
-                mediaType: category.mediaType,
-                categoryId: category.id,
-                title: category.title,
-                createdAt: Date.now(),
-              },
-              ...prev,
-            ];
-        if (exists && activeFavCategoryId === `${portal.id}_${category.mediaType}_${category.id}`) {
-          setActiveFavCategoryId(null);
-        }
+          : [created, ...prev];
         saveFavoriteCategories(next);
-        showToast(
-          exists ? `Removed ${category.title}` : `Saved ${category.title} to Favorites`
-        );
         return next;
       });
+      if (exists && activeFavCategoryId === favCatId) {
+        setActiveFavCategoryId(null);
+      }
+      showToast(
+        exists ? `Removed ${category.title}` : `Saved ${category.title} to Favorites`
+      );
+      if (exists) {
+        deleteCachedList(makeFavoriteCategoryCacheKey(favCatId));
+      } else {
+        void warmFavoriteCategoryCache(created, portal, handleSavePortal);
+      }
     },
-    [activeFavCategoryId, showToast]
+    [favoriteCategories, activeFavCategoryId, handleSavePortal, showToast]
   );
 
   const updateFavoriteCategory = useCallback(
@@ -1463,6 +1530,7 @@ export default function App() {
           </div>
         ) : activeTab === 'favorites' && activeFavCategory && activeFavCatPortal ? (
           <FavoritesCategoryView
+            key={activeFavCategory.id}
             favCategory={activeFavCategory}
             portal={activeFavCatPortal}
             searchQuery={debouncedSearchQuery}
@@ -1583,15 +1651,7 @@ export default function App() {
                           <FavItemCard
                             key={fav.id}
                             fav={fav}
-                            imgUrl={
-                              rawImg && (rawImg.startsWith('data:') || rawImg.startsWith('./'))
-                                ? rawImg
-                                : getProxiedImageUrl(
-                                    rawImg,
-                                    isM3u ? undefined : portal,
-                                    fav.mediaType === 'vod' ? 'poster' : 'logo'
-                                  )
-                            }
+                            imgUrl={resolveFavoriteArtworkUrl(rawImg, portal, Boolean(isM3u), fav.mediaType)}
                             isDefault={filteredFavCats.length === 0 && idx === 0}
                             onOpen={() => {
                               rememberFocus('favorites', `favitem:${fav.id}`);

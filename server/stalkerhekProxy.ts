@@ -371,7 +371,7 @@ async function resolveBestStreamUrl(
   return {
     url: confirmedTsUrl || revertToTsIfLivePlay(rawUrl),
     streamKind: 'mpegts',
-    strategy: 'fallback-mpegts',
+    strategy: confirmedTsUrl ? 'confirmed-mpegts' : 'fallback-mpegts',
   };
 }
 
@@ -435,24 +435,61 @@ export async function createStalkerHekSession(params: {
   streamId?: string;
   hlsMode: boolean;
   stalkerhekEnabled: boolean;
+  cachedUpstreamUrl?: string;
 }): Promise<StalkerHekSession> {
   cleanupExpiredSessions();
 
-  const { url: rawUpstream, portal: updatedPortal } = await createStreamLink({
-    portal: params.portal,
-    mediaType: params.mediaType,
-    cmd: params.cmd,
-    seriesNumber: params.seriesNumber,
-    streamId: params.streamId,
-    preferM3u8: params.hlsMode,
-  });
+  const cachedHint = (params.cachedUpstreamUrl || '').trim();
+  const canUseCached =
+    /^https?:\/\//i.test(cachedHint) &&
+    !/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::|\/|$)/i.test(cachedHint);
 
-  const resolved = await resolveBestStreamUrl(
-    rawUpstream,
-    updatedPortal,
-    params.mediaType,
-    params.hlsMode
-  );
+  let updatedPortal = params.portal;
+  let resolved: { url: string; streamKind: 'hls' | 'mpegts' | 'file'; strategy: string };
+
+  if (canUseCached) {
+    const cachedResolved = await resolveBestStreamUrl(
+      cachedHint,
+      updatedPortal,
+      params.mediaType,
+      params.hlsMode
+    );
+    if (cachedResolved.strategy !== 'fallback-mpegts' || params.mediaType !== 'itv') {
+      resolved = cachedResolved;
+    } else {
+      const linkRes = await createStreamLink({
+        portal: params.portal,
+        mediaType: params.mediaType,
+        cmd: params.cmd,
+        seriesNumber: params.seriesNumber,
+        streamId: params.streamId,
+        preferM3u8: params.hlsMode,
+      });
+      updatedPortal = linkRes.portal;
+      resolved = await resolveBestStreamUrl(
+        linkRes.url,
+        updatedPortal,
+        params.mediaType,
+        params.hlsMode
+      );
+    }
+  } else {
+    const linkRes = await createStreamLink({
+      portal: params.portal,
+      mediaType: params.mediaType,
+      cmd: params.cmd,
+      seriesNumber: params.seriesNumber,
+      streamId: params.streamId,
+      preferM3u8: params.hlsMode,
+    });
+    updatedPortal = linkRes.portal;
+    resolved = await resolveBestStreamUrl(
+      linkRes.url,
+      updatedPortal,
+      params.mediaType,
+      params.hlsMode
+    );
+  }
 
   const id = crypto.randomBytes(12).toString('hex');
   const session: StalkerHekSession = {

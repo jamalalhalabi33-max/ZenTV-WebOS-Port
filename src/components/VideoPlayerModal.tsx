@@ -31,6 +31,11 @@ import {
 } from '../lib/dpad';
 import { exitFullscreenSafe, getFullscreenElement, requestFullscreenSafe } from '../lib/fullscreen';
 import {
+  getCachedStreamUrl,
+  makeStreamCacheKey,
+  saveCachedStreamUrl,
+} from '../lib/persistentCache';
+import {
   isWebOsRuntime,
   loadWatchProgressMap,
   makeWatchProgressKey,
@@ -171,13 +176,22 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       await cleanupPlayback();
       if (myGen !== playbackGenRef.current) return;
 
+      const streamKey = makeStreamCacheKey(portal.id, item.mediaType, item.id, item.seriesNumber);
+
       if (item.isDirectStream) {
         const directUrl = item.cmd;
         const isHls = /\.m3u8?(\?|$)/i.test(directUrl);
         const isFile = /\.(mp4|mkv|avi|mov|webm)(\?|$)/i.test(directUrl);
+        const streamKind = isHls ? 'hls' : isFile ? 'file' : 'mpegts';
+        saveCachedStreamUrl({
+          key: streamKey,
+          upstreamUrl: directUrl,
+          streamKind,
+          cmd: directUrl,
+        });
         setStreamInfo({
           playUrl: directUrl,
-          streamKind: isHls ? 'hls' : isFile ? 'file' : 'mpegts',
+          streamKind,
           upstreamUrl: directUrl,
           usedStalkerhek: false,
           usedHlsMode: isHls,
@@ -187,6 +201,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       }
 
       try {
+        const cachedEntry = attemptSeq === 0 ? await getCachedStreamUrl(streamKey) : null;
+        if (myGen !== playbackGenRef.current) return;
         const resolved = await resolveStream(
           {
             portal,
@@ -194,6 +210,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             cmd: item.cmd,
             seriesNumber: item.seriesNumber,
             streamId: item.streamId,
+            cachedUpstreamUrl: cachedEntry?.upstreamUrl,
           },
           settings
         );
@@ -201,6 +218,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           await destroyProxySession(resolved.sessionId);
           return;
         }
+        saveCachedStreamUrl({
+          key: streamKey,
+          upstreamUrl: resolved.upstreamUrl,
+          streamKind: resolved.streamKind,
+          cmd: item.cmd,
+        });
         activeSessionRef.current = resolved.sessionId;
         setStreamInfo(resolved);
         if (resolved.portalToken && resolved.portalToken !== portal.lastToken) {

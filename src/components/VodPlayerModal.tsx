@@ -30,6 +30,11 @@ import {
 } from '../lib/dpad';
 import { exitFullscreenSafe, getFullscreenElement, requestFullscreenSafe } from '../lib/fullscreen';
 import {
+  getCachedStreamUrl,
+  makeStreamCacheKey,
+  saveCachedStreamUrl,
+} from '../lib/persistentCache';
+import {
   isWebOsRuntime,
   loadWatchProgressMap,
   makeWatchProgressKey,
@@ -267,6 +272,13 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
       setDuration(0);
       scheduleHideControls();
 
+      const streamKey = makeStreamCacheKey(
+        portal.id,
+        item.mediaType,
+        item.movieId || item.id,
+        item.seriesNumber
+      );
+
       let info: ResolvedStreamInfo;
       try {
         if (item.isDirectStream && item.cmd) {
@@ -276,6 +288,12 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
             .trim();
           const isHttp = /^https?:\/\//i.test(directCmd);
           if (isHttp) {
+            saveCachedStreamUrl({
+              key: streamKey,
+              upstreamUrl: directCmd,
+              streamKind: directCmd.toLowerCase().includes('.m3u8') ? 'hls' : 'file',
+              cmd: directCmd,
+            });
             info = await resolveVodStream({
               portal,
               mediaType: item.mediaType,
@@ -295,6 +313,8 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
             };
           }
         } else {
+          const cachedEntry = forceFreshNext ? null : await getCachedStreamUrl(streamKey);
+          if (cancelled || myGen !== playbackGenRef.current) return;
           info = await resolveVodStream({
             portal,
             mediaType: item.mediaType,
@@ -305,6 +325,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
             containerExtension: item.containerExtension,
             categoryId: item.categoryId,
             forceFresh: forceFreshNext,
+            cachedUpstreamUrl: cachedEntry?.upstreamUrl,
           });
         }
       } catch (err) {
@@ -321,6 +342,12 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
         return;
       }
 
+      saveCachedStreamUrl({
+        key: streamKey,
+        upstreamUrl: info.upstreamUrl,
+        streamKind: info.streamKind,
+        cmd: item.cmd || item.parentCmd || '',
+      });
       setForceFreshNext(false);
       activeSessionRef.current = info.sessionId;
       activeInfoRef.current = info;

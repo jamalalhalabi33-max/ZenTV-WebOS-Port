@@ -168,6 +168,9 @@ app.post('/api/stalker/resolve', async (req, res) => {
     }
 
     if (stalkerhekEnabled || hlsMode) {
+      const cachedUpstreamUrl = req.body?.cachedUpstreamUrl
+        ? String(req.body.cachedUpstreamUrl).trim()
+        : undefined;
       const session = await createStalkerHekSession({
         portal,
         mediaType,
@@ -176,6 +179,7 @@ app.post('/api/stalker/resolve', async (req, res) => {
         streamId,
         hlsMode,
         stalkerhekEnabled,
+        cachedUpstreamUrl,
       });
 
       const playPath =
@@ -265,6 +269,9 @@ app.post('/api/vod/resolve', async (req, res) => {
       mediaType,
       cmd,
       directUrl: directUrl || undefined,
+      cachedUpstreamUrl: req.body?.cachedUpstreamUrl
+        ? String(req.body.cachedUpstreamUrl).trim()
+        : undefined,
       movieId,
       seriesNumber,
       streamId,
