@@ -1,11 +1,14 @@
 import type {
+  BeinScheduleEntry,
   MatchSourceMode,
   SportMatch,
   StalkerCategory,
   StalkerMediaItem,
 } from '../types';
 import {
+  getLatestDaily2amCutoffMs,
   getLatestDaily2pmCutoffMs,
+  shouldClearBeinEpgFor2amCutoff,
   shouldClearMatchesFor2pmCutoff,
 } from './matchesSchedule';
 
@@ -17,6 +20,7 @@ const STORE_MATCHES = 'matches';
 const STORE_LOGOS = 'logos';
 const STORE_STREAMS = 'streams';
 const CLEANUP_CUTOFF_LS_KEY = 'zentv_matches_cleanup_cutoff_v1';
+const BEIN_EPG_CUTOFF_LS_KEY = 'zentv_bein_epg_cleanup_cutoff_v1';
 const MATCHES_RECORD_KEY = 'daily';
 const MAX_LOGO_PREFETCH_CONCURRENCY = 4;
 
@@ -575,5 +579,81 @@ export async function clearTeamLogosAndMatchesIfPast2pm(nowMs = Date.now()): Pro
   await idbDelete(STORE_MATCHES, MATCHES_RECORD_KEY);
   const newCutoff = getLatestDaily2pmCutoffMs(nowMs);
   writeLsCutoff(newCutoff);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// beIN EPG Schedule & Match-to-Channel Map Cache (Daily 2:00 AM Local Expiry)
+// ---------------------------------------------------------------------------
+
+export interface CachedBeinEpgEntry {
+  entries: BeinScheduleEntry[];
+  channelMap: Record<string, number>;
+  fetchedAt: number;
+  lastCleanupCutoffMs: number;
+}
+
+const BEIN_EPG_RECORD_KEY = 'bein_epg_daily';
+
+function readBeinEpgLsCutoff(): number | null {
+  try {
+    const raw = localStorage.getItem(BEIN_EPG_CUTOFF_LS_KEY);
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeBeinEpgLsCutoff(cutoffMs: number): void {
+  try {
+    localStorage.setItem(BEIN_EPG_CUTOFF_LS_KEY, String(cutoffMs));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function getCachedBeinEpg(): Promise<CachedBeinEpgEntry | null> {
+  return idbGet<CachedBeinEpgEntry>(STORE_MATCHES, BEIN_EPG_RECORD_KEY);
+}
+
+export async function saveCachedBeinEpg(
+  entries: BeinScheduleEntry[],
+  channelMap: Record<string, number>,
+  nowMs = Date.now()
+): Promise<void> {
+  const cutoff = getLatestDaily2amCutoffMs(nowMs);
+  writeBeinEpgLsCutoff(cutoff);
+  const record: CachedBeinEpgEntry = {
+    entries,
+    channelMap,
+    fetchedAt: nowMs,
+    lastCleanupCutoffMs: cutoff,
+  };
+  await idbPut(STORE_MATCHES, BEIN_EPG_RECORD_KEY, record);
+}
+
+/**
+ * Checks whether local 2:00 AM has passed since the last beIN EPG cleanup.
+ * On LG webOS background processes are restricted, so callers run this on app open,
+ * resume (visibilitychange), entering Matches, and via an in-session 2:00 AM timer.
+ */
+export async function clearBeinEpgCacheIfPast2am(nowMs = Date.now()): Promise<boolean> {
+  const lsCutoff = readBeinEpgLsCutoff();
+  const cached = await getCachedBeinEpg();
+  const lastCutoff = Math.max(lsCutoff || 0, cached?.lastCleanupCutoffMs || 0);
+
+  if (!shouldClearBeinEpgFor2amCutoff(lastCutoff || null, nowMs)) {
+    return false;
+  }
+
+  await Promise.all([
+    idbDelete(STORE_MATCHES, BEIN_EPG_RECORD_KEY),
+    // Clean up legacy split cache keys if present from older builds
+    idbDelete(STORE_MATCHES, 'bein_epg_standard'),
+    idbDelete(STORE_MATCHES, 'bein_epg_alternative'),
+  ]);
+  writeBeinEpgLsCutoff(getLatestDaily2amCutoffMs(nowMs));
   return true;
 }

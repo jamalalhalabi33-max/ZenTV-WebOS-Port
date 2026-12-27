@@ -76,6 +76,7 @@ function validatePortalBody(raw: unknown): StalkerPortal {
     deviceId: p.deviceId ? String(p.deviceId).trim() : '',
     lastToken: p.lastToken ? String(p.lastToken).trim() : null,
     stbModel: p.stbModel ? (String(p.stbModel) as StalkerPortal['stbModel']) : undefined,
+    expirationDate: p.expirationDate ? String(p.expirationDate).trim() : null,
     createdAt: Number(p.createdAt || Date.now()),
   };
 }
@@ -158,7 +159,8 @@ app.post('/api/stalker/resolve', async (req, res) => {
     const mediaType = getMediaType(req.body?.mediaType);
     const cmd = String(req.body?.cmd || '').trim();
     const hlsMode = Boolean(req.body?.hlsMode);
-    const stalkerhekEnabled = Boolean(req.body?.stalkerhekEnabled);
+    const tokenlessMode = Boolean(req.body?.tokenlessMode);
+    const stalkerhekEnabled = tokenlessMode ? false : Boolean(req.body?.stalkerhekEnabled);
     const seriesNumber = req.body?.seriesNumber ? Number(req.body.seriesNumber) : undefined;
     const streamId = req.body?.streamId ? String(req.body.streamId) : undefined;
 
@@ -167,10 +169,11 @@ app.post('/api/stalker/resolve', async (req, res) => {
       return;
     }
 
-    if (stalkerhekEnabled || hlsMode) {
-      const cachedUpstreamUrl = req.body?.cachedUpstreamUrl
-        ? String(req.body.cachedUpstreamUrl).trim()
-        : undefined;
+    if (tokenlessMode || stalkerhekEnabled || hlsMode) {
+      const cachedUpstreamUrl =
+        !tokenlessMode && req.body?.cachedUpstreamUrl
+          ? String(req.body.cachedUpstreamUrl).trim()
+          : undefined;
       const session = await createStalkerHekSession({
         portal,
         mediaType,
@@ -178,7 +181,8 @@ app.post('/api/stalker/resolve', async (req, res) => {
         seriesNumber,
         streamId,
         hlsMode,
-        stalkerhekEnabled,
+        stalkerhekEnabled: tokenlessMode ? false : stalkerhekEnabled,
+        tokenlessMode,
         cachedUpstreamUrl,
       });
 
@@ -194,7 +198,7 @@ app.post('/api/stalker/resolve', async (req, res) => {
         playUrl: playPath,
         streamKind: session.streamKind,
         upstreamUrl: session.upstreamUrl,
-        usedStalkerhek: stalkerhekEnabled,
+        usedStalkerhek: tokenlessMode ? false : stalkerhekEnabled,
         usedHlsMode: hlsMode,
         hlsStrategy: session.hlsStrategy,
         portalToken: session.portal.lastToken,
@@ -278,6 +282,7 @@ app.post('/api/vod/resolve', async (req, res) => {
       containerExtension,
       categoryId,
       forceFresh: Boolean(req.body?.forceFresh),
+      tokenlessMode: Boolean(req.body?.tokenlessMode),
     });
 
     const playPath = inferVodMediaPath(
@@ -329,7 +334,9 @@ app.get('/api/matches', async (req, res) => {
     const mode = String(req.query.mode || '');
     const data = await fetchTodayMatches();
     const matches =
-      mode === 'bein_ar' ? await annotateMatchesWithBeinSchedule(data.matches) : data.matches;
+      mode === 'bein_ar'
+        ? await annotateMatchesWithBeinSchedule(data.matches)
+        : data.matches;
     res.setHeader('Cache-Control', 'no-store');
     res.json({ matches, fetchedAt: data.fetchedAt });
   } catch (err) {

@@ -7,6 +7,7 @@ import { StarterTabModal } from './StarterTabModal';
 import {
   ZenChevronRightIcon,
   ZenHlsIcon,
+  ZenKeyOffIcon,
   ZenLanIcon,
   ZenStalkerLiveIcon,
   ZenTuneIcon,
@@ -108,6 +109,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </span>
             </button>
 
+            {/* Hide unmatched beIN matches */}
+            <button
+              type="button"
+              data-focusable="true"
+              data-settings-row="true"
+              data-focus-key="settings:hide-unmatched-bein"
+              onClick={() =>
+                update({ hideUnmatchedBeinMatches: !settings.hideUnmatchedBeinMatches })
+              }
+              className="relative flex min-h-[3.25rem] w-full items-center border-b border-[#2B2823] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
+            >
+              <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
+                <ZenTuneIcon className="h-full w-full" />
+              </span>
+              <span className="ml-[0.875rem] mr-[0.75rem] flex-1 truncate text-[0.90625rem] font-bold text-[#F4F1EA]">
+                Hide unmatched matches
+              </span>
+              <ZenSwitch checked={Boolean(settings.hideUnmatchedBeinMatches)} />
+            </button>
+
             {/* HLS mode */}
             <button
               type="button"
@@ -130,8 +151,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="button"
               data-focusable="true"
               data-settings-row="true"
-              onClick={() => update({ stalkerhekEnabled: !settings.stalkerhekEnabled })}
-              className="relative flex min-h-[3.25rem] w-full items-center rounded-b-[0.9375rem] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
+              data-focus-key="settings:stalkerhek"
+              onClick={() => {
+                const next = !settings.stalkerhekEnabled;
+                update({
+                  stalkerhekEnabled: next,
+                  tokenlessPlaybackEnabled: next ? false : settings.tokenlessPlaybackEnabled,
+                });
+              }}
+              className="relative flex min-h-[3.25rem] w-full items-center border-b border-[#2B2823] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
             >
               <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
                 <ZenLanIcon className="h-full w-full" />
@@ -141,10 +169,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </span>
               <ZenSwitch checked={settings.stalkerhekEnabled} />
             </button>
+
+            {/* Tokenless playback */}
+            <button
+              type="button"
+              data-focusable="true"
+              data-settings-row="true"
+              data-focus-key="settings:tokenless"
+              onClick={() => {
+                const next = !settings.tokenlessPlaybackEnabled;
+                update({
+                  tokenlessPlaybackEnabled: next,
+                  stalkerhekEnabled: next ? false : settings.stalkerhekEnabled,
+                });
+              }}
+              className="relative flex min-h-[3.25rem] w-full items-center rounded-b-[0.9375rem] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
+            >
+              <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
+                <ZenKeyOffIcon className="h-full w-full" />
+              </span>
+              <span className="ml-[0.875rem] mr-[0.75rem] flex-1 truncate text-[0.90625rem] font-bold text-[#F4F1EA]">
+                Tokenless playback
+              </span>
+              <ZenSwitch checked={Boolean(settings.tokenlessPlaybackEnabled)} />
+            </button>
           </div>
 
           <p className="px-[1.125rem] pb-[0.375rem] pt-[0.375rem] text-[0.75rem] leading-[1.2] text-[#7A7872]">
-            Choose your start screen, match source, and stream options.
+            beIN EPG uses the daily XMLTV schedule (with automatic Yallakora/beIN fallback) and skips AFC, XTRA, MAX, news, and 4K feeds. Cached match info refreshes daily after 2:00 AM.
           </p>
 
           {/* Section 2: Player (Web Player is the only and default engine) */}

@@ -40,6 +40,42 @@ export function shouldClearMatchesFor2pmCutoff(
 }
 
 /**
+ * Returns the most recent local 2:00 AM (02:00:00.000) timestamp <= nowMs.
+ * Used as the daily cutoff for clearing and renewing cached beIN EPG matching data.
+ */
+export function getLatestDaily2amCutoffMs(nowMs: number): number {
+  const d = new Date(nowMs);
+  d.setHours(2, 0, 0, 0);
+  if (d.getTime() > nowMs) {
+    d.setDate(d.getDate() - 1);
+  }
+  return d.getTime();
+}
+
+/**
+ * Returns the next upcoming local 2:00 AM (02:00:00.000) timestamp strictly > nowMs.
+ */
+export function getNextDaily2amCutoffMs(nowMs: number): number {
+  const d = new Date(nowMs);
+  d.setHours(2, 0, 0, 0);
+  if (d.getTime() <= nowMs) {
+    d.setDate(d.getDate() + 1);
+  }
+  return d.getTime();
+}
+
+/**
+ * True when local 2:00 AM has passed since the last recorded beIN EPG cutoff.
+ */
+export function shouldClearBeinEpgFor2amCutoff(
+  lastCleanupCutoffMs: number | null | undefined,
+  nowMs: number
+): boolean {
+  if (!lastCleanupCutoffMs || !Number.isFinite(lastCleanupCutoffMs)) return true;
+  return lastCleanupCutoffMs < getLatestDaily2amCutoffMs(nowMs);
+}
+
+/**
  * Parses a match's kickoff timestamp in local epoch ms.
  * Prefers `startEpochMs`; falls back to parsing `HH:MM` from `localTimeText` on today's local date.
  */

@@ -96,6 +96,7 @@ export interface StalkerPortal {
   deviceId: string;
   lastToken: string | null;
   stbModel?: StbModel;
+  expirationDate?: string | null;
   createdAt: number;
 }
 
@@ -172,10 +173,12 @@ export interface WatchProgressEntry {
 export interface AppSettings {
   playerEngine: PlayerEngine;
   stalkerhekEnabled: boolean;
+  tokenlessPlaybackEnabled: boolean;
   hlsModeEnabled: boolean;
   matchSourceMode: MatchSourceMode;
   beinFavoriteCategoryId: string;
   beinFavoriteCategoryName: string;
+  hideUnmatchedBeinMatches: boolean;
   starterTab: StarterTab;
 }
 

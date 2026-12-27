@@ -5,10 +5,20 @@ import type { StalkerMediaType, StalkerPortal } from '../src/types.ts';
 import {
   assertSafeExternalUrl,
   buildPortalHeaders,
+  buildTokenlessHeadersForTarget,
   createStreamLink,
   sameRootDomain,
   sendWatchdogHeartbeat,
 } from './stalkerEngine.ts';
+import {
+  createHttpsToHttpCache,
+  isEligibleForHttpsFallback,
+  rewriteHttpsToHttp,
+  shouldFallbackHttpsToHttp,
+  toTokenlessPlayUrl,
+} from '../src/lib/stalkerCompat.ts';
+
+const httpsFallbackCache = createHttpsToHttpCache();
 
 export interface StalkerHekSession {
   id: string;
@@ -19,6 +29,7 @@ export interface StalkerHekSession {
   streamId?: string;
   hlsMode: boolean;
   stalkerhekEnabled: boolean;
+  tokenlessMode?: boolean;
   upstreamUrl: string;
   streamKind: 'hls' | 'mpegts' | 'file';
   hlsStrategy: string;
@@ -205,33 +216,83 @@ export async function fetchWithSafeRedirects(
 
   for (let i = 0; i <= maxRedirects; i++) {
     await assertSafeExternalUrl(currentUrl);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const parsedCur = new URL(currentUrl);
+    const curHost = parsedCur.hostname.toLowerCase();
+    const canFallback = isEligibleForHttpsFallback(currentUrl);
+    let targetFetchUrl = currentUrl;
+    let usingDowngraded = false;
+
+    if (canFallback && httpsFallbackCache.isDowngraded(curHost)) {
+      const httpUrl = rewriteHttpsToHttp(currentUrl);
+      if (httpUrl) {
+        targetFetchUrl = httpUrl;
+        usingDowngraded = true;
+      }
+    }
+
+    const doSingleFetch = async (urlToFetch: string, perAttemptTimeoutMs: number) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), perAttemptTimeoutMs);
+      try {
+        return await fetch(urlToFetch, {
+          method: 'GET',
+          headers,
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
     let res: globalThis.Response;
     try {
-      res = await fetch(currentUrl, {
-        method: 'GET',
-        headers,
-        redirect: 'manual',
-        signal: controller.signal,
-      });
+      res = await doSingleFetch(
+        targetFetchUrl,
+        canFallback && !usingDowngraded ? Math.min(timeoutMs, 3500) : timeoutMs
+      );
     } catch (err) {
-      clearTimeout(timer);
-      throw err;
+      if (usingDowngraded) {
+        // Cached HTTP failed — clear host and retry original HTTPS once
+        httpsFallbackCache.clearHost(curHost);
+        try {
+          res = await doSingleFetch(currentUrl, timeoutMs);
+          targetFetchUrl = currentUrl;
+        } catch {
+          throw err;
+        }
+      } else if (canFallback && shouldFallbackHttpsToHttp(err)) {
+        const httpUrl = rewriteHttpsToHttp(currentUrl);
+        if (!httpUrl) throw err;
+        try {
+          res = await doSingleFetch(httpUrl, Math.min(timeoutMs, 5000));
+          targetFetchUrl = httpUrl;
+          httpsFallbackCache.markDowngraded(curHost);
+        } catch (httpErr) {
+          if (!shouldFallbackHttpsToHttp(httpErr)) {
+            httpsFallbackCache.markDowngraded(curHost);
+            throw httpErr;
+          }
+          throw err;
+        }
+      } else {
+        throw err;
+      }
     }
-    clearTimeout(timer);
 
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get('location');
-      if (!loc) return { response: res, finalUrl: currentUrl };
-      const nextUrl = new URL(loc, currentUrl).toString();
+      if (!loc) return { response: res, finalUrl: targetFetchUrl };
+      const nextUrl = new URL(loc, targetFetchUrl).toString();
       const nextHost = new URL(nextUrl).hostname;
       if (!sameRootDomain(initialHost, nextHost)) {
-        // Strip portal credentials on cross-domain CDN redirects (StalkerHek rule)
+        // Strip portal credentials on cross-domain CDN redirects (StalkerHek / tokenless rule)
         const sanitized: Record<string, string> = {
+          Accept: '*/*',
           'Accept-Encoding': 'identity',
         };
         if (headers['User-Agent']) sanitized['User-Agent'] = headers['User-Agent'];
+        if (headers['X-User-Agent']) sanitized['X-User-Agent'] = headers['X-User-Agent'];
         if (headers.Range) sanitized.Range = headers.Range;
         headers = sanitized;
       }
@@ -240,7 +301,7 @@ export async function fetchWithSafeRedirects(
       continue;
     }
 
-    return { response: res, finalUrl: currentUrl };
+    return { response: res, finalUrl: targetFetchUrl };
   }
 
   throw new Error('Too many redirects while resolving stream.');
@@ -312,12 +373,56 @@ async function resolveBestStreamUrl(
   rawUrl: string,
   portal: StalkerPortal,
   mediaType: StalkerMediaType,
-  hlsMode: boolean
+  hlsMode: boolean,
+  tokenlessMode = false
 ): Promise<{ url: string; streamKind: 'hls' | 'mpegts' | 'file'; strategy: string }> {
   const lowerPath = rawUrl.split('?')[0].toLowerCase();
   if (mediaType !== 'itv' && /\.(mp4|mkv|avi|mov|webm)$/i.test(lowerPath)) {
-    return { url: rawUrl, streamKind: 'file', strategy: 'direct-vod' };
+    return { url: rawUrl, streamKind: 'file', strategy: tokenlessMode ? 'tokenless-vod' : 'direct-vod' };
   }
+
+  if (tokenlessMode) {
+    const cleanUrl = toTokenlessPlayUrl(rawUrl, mediaType, hlsMode);
+    const probeUrls = [cleanUrl];
+    if (hlsMode && mediaType === 'itv') {
+      const tsUrl = revertToTsIfLivePlay(cleanUrl);
+      if (tsUrl !== cleanUrl) probeUrls.push(tsUrl);
+    }
+    for (let i = 0; i < probeUrls.length; i++) {
+      const candidateUrl = probeUrls[i];
+      try {
+        const hdrs = buildTokenlessHeadersForTarget(portal, candidateUrl);
+        const { response, finalUrl } = await fetchWithSafeRedirects(candidateUrl, hdrs, {}, 6_000);
+        if (!response.ok || !response.body) continue;
+        const sample = await readProbeSample(response, 2048, 4_000);
+        if (!sample.length) continue;
+        const kind = classifyBuffer(sample);
+        if (kind === 'hls') {
+          return {
+            url: toTokenlessPlayUrl(finalUrl, mediaType, hlsMode),
+            streamKind: 'hls',
+            strategy: 'tokenless-hls',
+          };
+        }
+        if (kind === 'mpegts') {
+          return {
+            url: finalUrl,
+            streamKind: 'mpegts',
+            strategy: 'tokenless-mpegts',
+          };
+        }
+      } catch {
+        // Try fallback candidate if available
+      }
+    }
+    const looksHls = /\.m3u8?(\?|$)/i.test(cleanUrl) || /[?&]extension=m3u8(?:&|$)/i.test(cleanUrl);
+    return {
+      url: cleanUrl,
+      streamKind: looksHls ? 'hls' : mediaType === 'itv' ? 'mpegts' : 'file',
+      strategy: 'tokenless',
+    };
+  }
+
   if (/\.m3u8?(\?|$)/i.test(rawUrl) && !hlsMode) {
     return { url: rawUrl, streamKind: 'hls', strategy: 'native-m3u8' };
   }
@@ -435,11 +540,14 @@ export async function createStalkerHekSession(params: {
   streamId?: string;
   hlsMode: boolean;
   stalkerhekEnabled: boolean;
+  tokenlessMode?: boolean;
   cachedUpstreamUrl?: string;
 }): Promise<StalkerHekSession> {
   cleanupExpiredSessions();
 
-  const cachedHint = (params.cachedUpstreamUrl || '').trim();
+  const tokenlessMode = Boolean(params.tokenlessMode);
+  const effectiveStalkerhek = tokenlessMode ? false : Boolean(params.stalkerhekEnabled);
+  const cachedHint = tokenlessMode ? '' : (params.cachedUpstreamUrl || '').trim();
   const canUseCached =
     /^https?:\/\//i.test(cachedHint) &&
     !/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::|\/|$)/i.test(cachedHint);
@@ -452,7 +560,8 @@ export async function createStalkerHekSession(params: {
       cachedHint,
       updatedPortal,
       params.mediaType,
-      params.hlsMode
+      params.hlsMode,
+      false
     );
     if (cachedResolved.strategy !== 'fallback-mpegts' || params.mediaType !== 'itv') {
       resolved = cachedResolved;
@@ -470,7 +579,8 @@ export async function createStalkerHekSession(params: {
         linkRes.url,
         updatedPortal,
         params.mediaType,
-        params.hlsMode
+        params.hlsMode,
+        false
       );
     }
   } else {
@@ -481,13 +591,15 @@ export async function createStalkerHekSession(params: {
       seriesNumber: params.seriesNumber,
       streamId: params.streamId,
       preferM3u8: params.hlsMode,
+      tokenlessMode,
     });
     updatedPortal = linkRes.portal;
     resolved = await resolveBestStreamUrl(
       linkRes.url,
       updatedPortal,
       params.mediaType,
-      params.hlsMode
+      params.hlsMode,
+      tokenlessMode
     );
   }
 
@@ -500,7 +612,8 @@ export async function createStalkerHekSession(params: {
     seriesNumber: params.seriesNumber,
     streamId: params.streamId,
     hlsMode: params.hlsMode,
-    stalkerhekEnabled: params.stalkerhekEnabled,
+    stalkerhekEnabled: effectiveStalkerhek,
+    tokenlessMode,
     upstreamUrl: resolved.url,
     streamKind: resolved.streamKind,
     hlsStrategy: resolved.strategy,
@@ -509,7 +622,7 @@ export async function createStalkerHekSession(params: {
     createdAt: Date.now(),
   };
 
-  if (params.stalkerhekEnabled) {
+  if (effectiveStalkerhek) {
     // Active watchdog heartbeat every 15s using latest session.portal token;
     // proactively refreshes the stream link/token if the portal rejects the heartbeat.
     session.watchdogTimer = setInterval(() => {
@@ -547,6 +660,9 @@ export function getStalkerHekStats() {
 }
 
 async function refreshSessionLinkIfNeeded(session: StalkerHekSession): Promise<boolean> {
+  if (session.tokenlessMode) {
+    return false;
+  }
   if (session.refreshPromise) {
     return session.refreshPromise;
   }
@@ -647,6 +763,12 @@ function buildMediaHeadersForTarget(
   targetUrl: string,
   extraHeaders: Record<string, string> = {}
 ): Record<string, string> {
+  if (session.tokenlessMode) {
+    return {
+      ...buildTokenlessHeadersForTarget(session.portal, targetUrl),
+      ...extraHeaders,
+    };
+  }
   let samePortalHost = true;
   try {
     const portalHost = new URL(session.portal.endpointUrl || session.portal.portalUrl).hostname;
@@ -659,7 +781,10 @@ function buildMediaHeadersForTarget(
   }
 
   if (samePortalHost) {
-    return buildPortalHeaders(session.portal, session.portal.lastToken);
+    return {
+      ...buildPortalHeaders(session.portal, session.portal.lastToken),
+      ...extraHeaders,
+    };
   }
   const portalHeaders = buildPortalHeaders(session.portal, session.portal.lastToken);
   return {

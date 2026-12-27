@@ -9,7 +9,7 @@ import type {
   StalkerMediaType,
   StalkerPortal,
 } from './types';
-import { ensureWebOsProxyService, getProxiedImageUrl, resolveStream } from './lib/api';
+import { connectPortal, ensureWebOsProxyService, getProxiedImageUrl, resolveStream } from './lib/api';
 import { copyTextSafe } from './lib/clipboard';
 import {
   getDirectionFromEvent,
@@ -25,8 +25,10 @@ import { containsArabic, resolveFavoriteColorPreset } from './lib/favoritePalett
 import { filterAndRank } from './lib/searchMatcher';
 import { buildIosSquirclePath } from './lib/squircle';
 import {
+  clearBeinEpgCacheIfPast2am,
   clearTeamLogosAndMatchesIfPast2pm,
   deleteCachedList,
+  deleteCachedStreamUrl,
   hydrateCachedLogos,
   hydrateCachedStreams,
   isCacheableUpstreamUrl,
@@ -35,6 +37,7 @@ import {
   prefetchLogos,
   saveCachedStreamUrl,
 } from './lib/persistentCache';
+import { formatPortalOptionsSubtitle, isPlayPhpEndpoint } from './lib/stalkerCompat';
 import {
   resolveFavoriteArtworkUrl,
   warmAllFavoriteCategories,
@@ -68,6 +71,7 @@ import { AddSourceTypeModal } from './components/AddSourceTypeModal';
 import {
   CategoryColorModal,
   ChangeImageModal,
+  ChangeStreamUrlModal,
   FavCategoryOptionsModal,
   FavItemOptionsModal,
   RenameModal,
@@ -450,6 +454,7 @@ export default function App() {
   const [colorFavCatTarget, setColorFavCatTarget] = useState<FavoriteCategory | null>(null);
   const [renameFavItemTarget, setRenameFavItemTarget] = useState<StalkerFavorite | null>(null);
   const [imageFavItemTarget, setImageFavItemTarget] = useState<StalkerFavorite | null>(null);
+  const [changeUrlFavItemTarget, setChangeUrlFavItemTarget] = useState<StalkerFavorite | null>(null);
 
   // Playback state
   const [playback, setPlayback] = useState<{
@@ -491,6 +496,7 @@ export default function App() {
       colorFavCatTarget ||
       renameFavItemTarget ||
       imageFavItemTarget ||
+      changeUrlFavItemTarget ||
       settingsModalOpen ||
       matchModalOpen
   );
@@ -767,9 +773,13 @@ export default function App() {
       selector: '[data-nav-active="true"]',
       timeoutMs: 800,
     });
-    // Hydrate persistent caches & enforce daily 2:00 PM local cleanup for matches/team logos on app enter
+    // Hydrate persistent caches & enforce daily 2:00 AM (beIN EPG) and 2:00 PM (matches/logos) cleanup on app enter
     void (async () => {
-      await clearTeamLogosAndMatchesIfPast2pm(Date.now());
+      const now = Date.now();
+      await Promise.all([
+        clearTeamLogosAndMatchesIfPast2pm(now),
+        clearBeinEpgCacheIfPast2am(now),
+      ]);
       await Promise.all([
         hydrateCachedLogos('channel'),
         hydrateCachedLogos('team'),
@@ -850,6 +860,41 @@ export default function App() {
       return next;
     });
   }, []);
+
+  // Silently fetch missing expirationDate when opening a portal's options menu (1:1 Android SourceMenuDialogs)
+  const expRefreshIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!sourceOptionsTarget || sourceOptionsTarget.kind !== 'portal') {
+      expRefreshIdRef.current = null;
+      return;
+    }
+    const targetPortal = sourceOptionsTarget.portal;
+    if (targetPortal.expirationDate || expRefreshIdRef.current === targetPortal.id) return;
+    expRefreshIdRef.current = targetPortal.id;
+    let cancelled = false;
+    void connectPortal(targetPortal)
+      .then((res) => {
+        if (cancelled || !res.portal.expirationDate) return;
+        const merged: StalkerPortal = {
+          ...targetPortal,
+          endpointUrl: res.portal.endpointUrl || targetPortal.endpointUrl,
+          lastToken: res.portal.lastToken || targetPortal.lastToken,
+          expirationDate: res.portal.expirationDate,
+        };
+        handleSavePortal(merged);
+        setSourceOptionsTarget((prev) =>
+          prev && prev.kind === 'portal' && prev.portal.id === merged.id
+            ? { kind: 'portal', portal: merged }
+            : prev
+        );
+      })
+      .catch(() => {
+        // Keep options menu showing host • MAC cleanly if portal is offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceOptionsTarget, handleSavePortal]);
 
   const handleSavePlaylist = useCallback((saved: M3uPlaylist) => {
     setPlaylists((prev) => {
@@ -1041,7 +1086,7 @@ export default function App() {
                 seriesNumber: fav.item.seriesNumber,
                 streamId: fav.item.streamId,
               },
-              { hlsModeEnabled: false, stalkerhekEnabled: false }
+              { hlsModeEnabled: false, stalkerhekEnabled: false, tokenlessPlaybackEnabled: false }
             );
             linkToCopy = resolved.upstreamUrl || resolved.playUrl;
           }
@@ -1823,9 +1868,14 @@ export default function App() {
             : sourceOptionsTarget?.playlist.name || ''
         }
         sourceTypeLabel={
-          sourceOptionsTarget?.kind === 'playlist' ? 'M3U Playlist' : 'Stalker Portal'
+          sourceOptionsTarget?.kind === 'playlist'
+            ? 'M3U Playlist'
+            : sourceOptionsTarget?.kind === 'portal'
+              ? formatPortalOptionsSubtitle(sourceOptionsTarget.portal) || 'Stalker Portal'
+              : 'Stalker Portal'
         }
         isPortal={sourceOptionsTarget?.kind === 'portal'}
+        allowSubtitleWrap={sourceOptionsTarget?.kind === 'portal'}
         onRename={() => {
           setRenameSourceTarget(sourceOptionsTarget);
           setSourceOptionsTarget(null);
@@ -1945,6 +1995,10 @@ export default function App() {
           setImageFavItemTarget(favItemMenuTarget);
           setFavItemMenuTarget(null);
         }}
+        onChangeUrl={() => {
+          setChangeUrlFavItemTarget(favItemMenuTarget);
+          setFavItemMenuTarget(null);
+        }}
         onRename={() => {
           setRenameFavItemTarget(favItemMenuTarget);
           setFavItemMenuTarget(null);
@@ -2009,6 +2063,48 @@ export default function App() {
         onClose={() => setImageFavItemTarget(null)}
       />
 
+      <ChangeStreamUrlModal
+        open={Boolean(changeUrlFavItemTarget)}
+        itemName={changeUrlFavItemTarget?.customName || changeUrlFavItemTarget?.item.name || ''}
+        initialUrl={changeUrlFavItemTarget?.item.cmd || ''}
+        onSave={(cleanedUrl) => {
+          if (changeUrlFavItemTarget) {
+            const isPlayPhp = isPlayPhpEndpoint(cleanedUrl);
+            updateFavoriteItem(changeUrlFavItemTarget.id, {
+              item: {
+                ...changeUrlFavItemTarget.item,
+                cmd: cleanedUrl,
+                isDirectStream: !isPlayPhp,
+              },
+            });
+            deleteCachedStreamUrl(
+              makeStreamCacheKey(
+                changeUrlFavItemTarget.portalId,
+                changeUrlFavItemTarget.mediaType,
+                changeUrlFavItemTarget.item.id,
+                changeUrlFavItemTarget.item.seriesNumber
+              )
+            );
+            if (
+              changeUrlFavItemTarget.item.movieId &&
+              changeUrlFavItemTarget.item.movieId !== changeUrlFavItemTarget.item.id
+            ) {
+              deleteCachedStreamUrl(
+                makeStreamCacheKey(
+                  changeUrlFavItemTarget.portalId,
+                  changeUrlFavItemTarget.mediaType,
+                  changeUrlFavItemTarget.item.movieId,
+                  changeUrlFavItemTarget.item.seriesNumber
+                )
+              );
+            }
+            showToast('Stream URL updated');
+          }
+          setChangeUrlFavItemTarget(null);
+        }}
+        onClose={() => setChangeUrlFavItemTarget(null)}
+      />
+
       {playback && (
         playback.item.mediaType === 'itv' ? (
           <VideoPlayerModal
@@ -2026,6 +2122,7 @@ export default function App() {
           <VodPlayerModal
             portal={playback.portal}
             item={playback.item}
+            tokenlessMode={settings.tokenlessPlaybackEnabled}
             onUpdatePortal={handleSavePortal}
             onClose={handleClosePlayer}
           />

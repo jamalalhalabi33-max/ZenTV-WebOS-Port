@@ -11,6 +11,16 @@ import type {
   StbModel,
 } from '../src/types.ts';
 import { STB_PROFILES } from '../src/types.ts';
+import {
+  buildTokenlessStreamHeaders,
+  extractExpirationFromJson,
+  isDeviceProfileRejectedBody,
+  isHostUnreachableError,
+  isPlayPhpEndpoint,
+  parseRetryAfterMs,
+  toTokenlessPlayUrl,
+  tryDecodeBase64Command,
+} from '../src/lib/stalkerCompat.ts';
 
 export interface PortalAuthResult {
   portal: StalkerPortal;
@@ -21,6 +31,45 @@ export interface PortalAuthResult {
 }
 
 const REQUEST_TIMEOUT_MS = 18_000;
+const hostMinRequestIntervalMs = new Map<string, number>();
+const hostNextRequestAtMs = new Map<string, number>();
+
+function originKeyOf(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).origin.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+async function paceHostRequest(url: string): Promise<void> {
+  const key = originKeyOf(url);
+  if (!key) return;
+  const minInterval = hostMinRequestIntervalMs.get(key) || 0;
+  if (minInterval <= 0) return;
+  const now = Date.now();
+  const nextSlot = hostNextRequestAtMs.get(key) || now;
+  const scheduled = Math.max(now, nextSlot);
+  hostNextRequestAtMs.set(key, scheduled + minInterval);
+  const waitMs = scheduled - now;
+  if (waitMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(waitMs, 3500)));
+  }
+}
+
+function recordHostRateLimited(url: string, retryAfterMs: number): void {
+  const key = originKeyOf(url);
+  if (!key) return;
+  const clamped = Math.max(1150, Math.min(3000, retryAfterMs || 1150));
+  const prev = hostMinRequestIntervalMs.get(key) || 0;
+  if (clamped > prev) {
+    hostMinRequestIntervalMs.set(key, clamped);
+  }
+  const next = Date.now() + clamped;
+  if (next > (hostNextRequestAtMs.get(key) || 0)) {
+    hostNextRequestAtMs.set(key, next);
+  }
+}
 
 function isPrivateOrBlockedIp(ip: string): boolean {
   const clean = ip.replace(/^::ffff:/i, '');
@@ -230,6 +279,35 @@ export function buildPortalHeaders(
   return headers;
 }
 
+export function buildTokenlessHeadersForTarget(
+  portal: Pick<StalkerPortal, 'macAddress' | 'portalUrl' | 'endpointUrl' | 'stbModel'>,
+  targetUrl?: string | null
+): Record<string, string> {
+  const profile = getStbProfile(portal.stbModel);
+  const mac = normalizeMac(portal.macAddress) || portal.macAddress.trim();
+  let portalHost = '';
+  let targetHost = '';
+  try {
+    portalHost = new URL(portal.endpointUrl || portal.portalUrl).hostname;
+  } catch {
+    portalHost = '';
+  }
+  if (targetUrl) {
+    try {
+      targetHost = new URL(targetUrl).hostname;
+    } catch {
+      targetHost = '';
+    }
+  }
+  return buildTokenlessStreamHeaders({
+    userAgent: profile.userAgent,
+    xUserAgent: profile.xUserAgent,
+    macAddress: mac,
+    portalHost,
+    targetHost,
+  });
+}
+
 export function cleanCommandPrefix(rawCmd: string): string {
   let s = (rawCmd || '')
     .trim()
@@ -332,6 +410,7 @@ export function resolveAssetUrl(
 
 async function fetchJsonWithTimeout(url: string, headers: Record<string, string>): Promise<Record<string, unknown>> {
   await assertSafeExternalUrl(url);
+  await paceHostRequest(url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
@@ -343,6 +422,12 @@ async function fetchJsonWithTimeout(url: string, headers: Record<string, string>
     });
     const text = await res.text();
     if (!res.ok) {
+      if (res.status === 429) {
+        recordHostRateLimited(url, parseRetryAfterMs(res.headers.get('retry-after')));
+      }
+      if (res.status >= 400 && isDeviceProfileRejectedBody(text)) {
+        throw new Error(`Portal rejected STB profile (HTTP ${res.status})`);
+      }
       throw new Error(`Portal returned HTTP ${res.status}`);
     }
     const trimmed = text.trim();
@@ -426,6 +511,7 @@ export async function authenticatePortal(portal: StalkerPortal): Promise<PortalA
         let watchdogTimeoutSec = 25;
         let profileVerified = false;
         let resolvedModel: StbModel = profile.model;
+        let expirationDate: string | null = portal.expirationDate || null;
 
         try {
           const metrics = encodeURIComponent(
@@ -455,6 +541,7 @@ export async function authenticatePortal(portal: StalkerPortal): Promise<PortalA
           if (Number.isFinite(wt) && wt >= 10 && wt <= 180) {
             watchdogTimeoutSec = Math.round(wt);
           }
+          expirationDate = extractExpirationFromJson(profJs) || expirationDate;
           const status = profJs.status;
           const hasProfileData =
             Boolean(profJs.id) ||
@@ -474,12 +561,26 @@ export async function authenticatePortal(portal: StalkerPortal): Promise<PortalA
           // Some portals omit get_profile while still accepting valid tokens.
         }
 
+        if (!expirationDate) {
+          try {
+            const acctUrl = `${endpoint}?type=account_info&action=get_main_info&JsHttpRequest=1-xml`;
+            const acctResp = await fetchJsonWithTimeout(acctUrl, authedHeaders);
+            const acctJs = (acctResp.js && typeof acctResp.js === 'object'
+              ? acctResp.js
+              : null) as Record<string, unknown> | null;
+            expirationDate = extractExpirationFromJson(acctJs) || expirationDate;
+          } catch {
+            // Optional account info endpoint not present on all portals
+          }
+        }
+
         const result: PortalAuthResult = {
           portal: {
             ...candidatePortal,
             endpointUrl: endpoint,
             lastToken: token,
             stbModel: resolvedModel,
+            expirationDate,
           },
           endpointUrl: endpoint,
           token,
@@ -495,6 +596,9 @@ export async function authenticatePortal(portal: StalkerPortal): Promise<PortalA
         }
       } catch (err) {
         lastError = err instanceof Error ? err.message : String(err);
+        if (isHostUnreachableError(err)) {
+          throw new Error(`Could not connect to portal: ${lastError}`);
+        }
         // Stop retrying other STB models on a dead/unreachable endpoint URL.
         if (!endpointResponded && /ENOTFOUND|ECONNREFUSED|timed out|HTTP 404|HTTP 405|Unexpected token/i.test(lastError)) {
           break;
@@ -581,7 +685,7 @@ export async function getOrderedList(params: {
   const search = (params.search || '').trim();
   const origin = extractPortalOrigin(activePortal.endpointUrl || activePortal.portalUrl);
 
-  const buildUrl = (endpoint: string) => {
+  const buildUrl = (endpoint: string, itvMode: 'genre' | 'category' | 'category_zero' = 'genre') => {
     const reqType = params.mediaType;
     if (params.movieId) {
       const qp = new URLSearchParams({
@@ -607,7 +711,13 @@ export async function getOrderedList(params: {
       JsHttpRequest: '1-xml',
     });
     if (reqType === 'itv') {
-      qp.set('genre', category);
+      if (itvMode === 'category') {
+        qp.set('category', category);
+      } else if (itvMode === 'category_zero') {
+        qp.set('category', '0');
+      } else {
+        qp.set('genre', category);
+      }
     } else {
       qp.set('category', category);
     }
@@ -621,7 +731,8 @@ export async function getOrderedList(params: {
       buildUrl(activePortal.endpointUrl!),
       buildPortalHeaders(activePortal, activePortal.lastToken)
     );
-  } catch {
+  } catch (err) {
+    if (isHostUnreachableError(err)) throw err;
     const refreshed = await authenticatePortal(activePortal);
     activePortal = refreshed.portal;
     parsed = await fetchJsonWithTimeout(
@@ -630,8 +741,30 @@ export async function getOrderedList(params: {
     );
   }
 
-  const jsObj = (parsed.js && typeof parsed.js === 'object' ? parsed.js : {}) as Record<string, unknown>;
-  const data = Array.isArray(jsObj.data) ? jsObj.data : [];
+  let jsObj = (parsed.js && typeof parsed.js === 'object' ? parsed.js : {}) as Record<string, unknown>;
+  let data = Array.isArray(jsObj.data) ? jsObj.data : [];
+  if (params.mediaType === 'itv' && !params.movieId && data.length === 0 && category === '*' && !search) {
+    const fallbacks: Array<'category' | 'category_zero'> = ['category', 'category_zero'];
+    for (const mode of fallbacks) {
+      try {
+        const retryParsed = await fetchJsonWithTimeout(
+          buildUrl(activePortal.endpointUrl!, mode),
+          buildPortalHeaders(activePortal, activePortal.lastToken)
+        );
+        const retryJs = (retryParsed.js && typeof retryParsed.js === 'object'
+          ? retryParsed.js
+          : {}) as Record<string, unknown>;
+        const retryData = Array.isArray(retryJs.data) ? retryJs.data : [];
+        if (retryData.length > 0) {
+          jsObj = retryJs;
+          data = retryData;
+          break;
+        }
+      } catch {
+        // Try next strategy
+      }
+    }
+  }
   const totalItems = Number(jsObj.total_items || data.length || 0);
   const maxPageItems = Math.max(1, Number(jsObj.max_page_items || data.length || 14));
 
@@ -939,29 +1072,45 @@ export async function createStreamLink(params: {
   seriesNumber?: number;
   streamId?: string;
   preferM3u8?: boolean;
+  tokenlessMode?: boolean;
 }): Promise<{ url: string; portal: StalkerPortal }> {
   let activePortal = params.portal;
+  const rawTrimmed = (params.cmd || '').trim();
+  const decodedTokenlessCmd = params.tokenlessMode
+    ? tryDecodeBase64Command(rawTrimmed) || rawTrimmed
+    : rawTrimmed;
+  const stripped = cleanCommandPrefix(decodedTokenlessCmd);
+
+  // Tokenless fast path: if cmd (or base64-decoded cmd) already carries a /play/*.php template URL,
+  // strip tokens immediately without network handshake (1:1 Android StalkerPortalClient.kt:3542).
+  if (params.tokenlessMode && stripped && isPlayPhpEndpoint(stripped) && /^https?:\/\//i.test(stripped)) {
+    return {
+      url: toTokenlessPlayUrl(stripped, params.mediaType, Boolean(params.preferM3u8)),
+      portal: activePortal,
+    };
+  }
+
   if (!activePortal.lastToken || !activePortal.endpointUrl) {
     const auth = await authenticatePortal(activePortal);
     activePortal = auth.portal;
   }
 
-  // If cmd is already a direct playable URL (not a /play/ template and no stalker prefix)
-  const rawTrimmed = (params.cmd || '').trim();
-  const stripped = cleanCommandPrefix(rawTrimmed);
-
-  const attemptCreateLink = async (p: StalkerPortal): Promise<string> => {
+  const attemptCreateLink = async (
+    p: StalkerPortal,
+    forcedStorage = 'undefined',
+    includeChId = true
+  ): Promise<string> => {
     const qp = new URLSearchParams({
       type: params.mediaType,
       action: 'create_link',
       cmd: rawTrimmed,
       series: String(params.seriesNumber || 0),
-      forced_storage: 'undefined',
+      forced_storage: forcedStorage,
       disable_ad: '0',
       download: '0',
       JsHttpRequest: '1-xml',
     });
-    if (params.streamId && params.mediaType === 'itv') {
+    if (includeChId && params.streamId && params.mediaType === 'itv') {
       qp.set('ch_id', params.streamId);
     }
 
@@ -1013,26 +1162,35 @@ export async function createStreamLink(params: {
 
   let resolvedUrl: string;
   try {
-    resolvedUrl = await attemptCreateLink(activePortal);
+    resolvedUrl = await attemptCreateLink(activePortal, 'undefined', true);
   } catch (firstErr) {
-    // Re-authenticate once and retry create_link
+    // Secondary attempt with forced_storage=0 & no ch_id (matching Android StalkerPortalClient.kt:3653)
     try {
-      const refreshed = await authenticatePortal(activePortal);
-      activePortal = refreshed.portal;
-      resolvedUrl = await attemptCreateLink(activePortal);
+      resolvedUrl = await attemptCreateLink(activePortal, '0', false);
     } catch {
-      // Fallback: if the command itself was already a valid http(s) URL, use it
-      if (/^https?:\/\//i.test(stripped) && !stripped.includes('localhost/ch/')) {
-        resolvedUrl = repairPlayEndpointUrl(
-          stripped,
-          activePortal.macAddress,
-          params.streamId || '',
-          Boolean(params.preferM3u8)
-        );
-      } else {
-        throw firstErr;
+      // Re-authenticate once and retry create_link
+      try {
+        const refreshed = await authenticatePortal(activePortal);
+        activePortal = refreshed.portal;
+        resolvedUrl = await attemptCreateLink(activePortal, 'undefined', true);
+      } catch {
+        // Fallback: if the command itself was already a valid http(s) URL, use it
+        if (/^https?:\/\//i.test(stripped) && !stripped.includes('localhost/ch/')) {
+          resolvedUrl = repairPlayEndpointUrl(
+            stripped,
+            activePortal.macAddress,
+            params.streamId || '',
+            Boolean(params.preferM3u8)
+          );
+        } else {
+          throw firstErr;
+        }
       }
     }
+  }
+
+  if (params.tokenlessMode) {
+    resolvedUrl = toTokenlessPlayUrl(resolvedUrl, params.mediaType, Boolean(params.preferM3u8));
   }
 
   return { url: resolvedUrl, portal: activePortal };

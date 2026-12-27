@@ -201,7 +201,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       }
 
       try {
-        const cachedEntry = attemptSeq === 0 ? await getCachedStreamUrl(streamKey) : null;
+        const cachedEntry =
+          attemptSeq === 0 && !settings.tokenlessPlaybackEnabled
+            ? await getCachedStreamUrl(streamKey)
+            : null;
         if (myGen !== playbackGenRef.current) return;
         const resolved = await resolveStream(
           {
@@ -218,12 +221,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           await destroyProxySession(resolved.sessionId);
           return;
         }
-        saveCachedStreamUrl({
-          key: streamKey,
-          upstreamUrl: resolved.upstreamUrl,
-          streamKind: resolved.streamKind,
-          cmd: item.cmd,
-        });
+        if (!settings.tokenlessPlaybackEnabled) {
+          saveCachedStreamUrl({
+            key: streamKey,
+            upstreamUrl: resolved.upstreamUrl,
+            streamKind: resolved.streamKind,
+            cmd: item.cmd,
+          });
+        }
         activeSessionRef.current = resolved.sessionId;
         setStreamInfo(resolved);
         if (resolved.portalToken && resolved.portalToken !== portal.lastToken) {
@@ -243,7 +248,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       void cleanupPlayback();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.id, item.cmd, item.seriesNumber, item.isDirectStream, attemptSeq, settings.stalkerhekEnabled, settings.hlsModeEnabled]);
+  }, [item.id, item.cmd, item.seriesNumber, item.isDirectStream, attemptSeq, settings.stalkerhekEnabled, settings.hlsModeEnabled, settings.tokenlessPlaybackEnabled]);
 
   // Attach resolved URL to Web Player (hls.js)
   useEffect(() => {

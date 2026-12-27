@@ -8,6 +8,7 @@ interface SourceOptionsModalProps {
   sourceName: string;
   sourceTypeLabel: string;
   isPortal?: boolean;
+  allowSubtitleWrap?: boolean;
   onRename: () => void;
   onEdit: () => void;
   onDelete: () => void;
@@ -19,6 +20,7 @@ export const SourceOptionsModal: React.FC<SourceOptionsModalProps> = ({
   sourceName,
   sourceTypeLabel,
   isPortal = true,
+  allowSubtitleWrap = false,
   onRename,
   onEdit,
   onDelete,
@@ -35,6 +37,7 @@ export const SourceOptionsModal: React.FC<SourceOptionsModalProps> = ({
       open={open}
       title={sourceName}
       subtitle={sourceTypeLabel}
+      allowSubtitleWrap={allowSubtitleWrap}
       maxWidthClass="max-w-[30rem]"
       onClose={onClose}
     >

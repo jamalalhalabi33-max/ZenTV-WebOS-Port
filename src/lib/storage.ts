@@ -34,10 +34,12 @@ export function getDefaultSettings(): AppSettings {
   return {
     playerEngine: 'web',
     stalkerhekEnabled: true,
+    tokenlessPlaybackEnabled: false,
     hlsModeEnabled: true,
     matchSourceMode: 'default',
     beinFavoriteCategoryId: '',
     beinFavoriteCategoryName: '',
+    hideUnmatchedBeinMatches: false,
     starterTab: 'home',
   };
 }
@@ -53,12 +55,19 @@ export function loadSettings(): AppSettings {
     const raw = localStorage.getItem(KEYS.settings);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const tokenlessPlaybackEnabled =
+      typeof parsed.tokenlessPlaybackEnabled === 'boolean'
+        ? parsed.tokenlessPlaybackEnabled
+        : defaults.tokenlessPlaybackEnabled;
+    const stalkerhekEnabled = tokenlessPlaybackEnabled
+      ? false
+      : typeof parsed.stalkerhekEnabled === 'boolean'
+        ? parsed.stalkerhekEnabled
+        : defaults.stalkerhekEnabled;
     return {
       playerEngine: 'web',
-      stalkerhekEnabled:
-        typeof parsed.stalkerhekEnabled === 'boolean'
-          ? parsed.stalkerhekEnabled
-          : defaults.stalkerhekEnabled,
+      stalkerhekEnabled,
+      tokenlessPlaybackEnabled,
       hlsModeEnabled:
         typeof parsed.hlsModeEnabled === 'boolean'
           ? parsed.hlsModeEnabled
@@ -75,6 +84,10 @@ export function loadSettings(): AppSettings {
         typeof parsed.beinFavoriteCategoryName === 'string'
           ? parsed.beinFavoriteCategoryName.trim()
           : '',
+      hideUnmatchedBeinMatches:
+        typeof parsed.hideUnmatchedBeinMatches === 'boolean'
+          ? parsed.hideUnmatchedBeinMatches
+          : defaults.hideUnmatchedBeinMatches,
       starterTab: normalizeStarterTab(parsed.starterTab),
     };
   } catch {

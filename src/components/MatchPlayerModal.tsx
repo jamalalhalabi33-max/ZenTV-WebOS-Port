@@ -1,15 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import {
-  Server,
-  Volume2,
-  VolumeX,
-} from 'lucide-react';
-import {
   ZenBackIcon,
   ZenMatchesIcon,
-  ZenPauseIcon,
-  ZenPlayIcon,
   ZenRefreshIcon,
 } from './ZenIcons';
 import type {
@@ -24,8 +17,13 @@ import {
   isBackEvent,
   isOkEvent,
   moveSpatialFocus,
-  WEBOS_KEYCODES,
 } from '../lib/dpad';
+import {
+  getEmbedIframeSandbox,
+  isForbiddenLiveMatchMediaKey,
+  LIVE_MATCH_HUD_TIMEOUT_MS,
+  REVEAL_FAILSAFE_MS,
+} from '../lib/matchEmbedCleaner';
 import { exitFullscreenSafe, getFullscreenElement, requestFullscreenSafe } from '../lib/fullscreen';
 import { isWebOsRuntime } from '../lib/storage';
 
@@ -61,7 +59,8 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const hideTimerRef = useRef<number | null>(null);
-  const stallTimerRef = useRef<number | null>(null);
+  const revealTimerRef = useRef<number | null>(null);
+
   const [serverIdx, setServerIdx] = useState(
     Math.max(0, Math.min(initialServerIndex, Math.max(0, servers.length - 1)))
   );
@@ -69,34 +68,31 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
   const [loading, setLoading] = useState(servers.length > 0);
   const [buffering, setBuffering] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [isMuted, setIsMuted] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(false);
-  const [serverMenuOpen, setServerMenuOpen] = useState(false);
+  const [embedRevealed, setEmbedRevealed] = useState(false);
   const [attemptSeq, setAttemptSeq] = useState(0);
 
   const activeServer = servers[serverIdx] || null;
   const safeEmbedUrl = isSafeHttpUrl(embedUrl) ? embedUrl : null;
   const useEmbedOnly = !activeServer && Boolean(safeEmbedUrl);
 
-  const scheduleHideControls = useCallback(() => {
-    if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
-    setControlsVisible(true);
-    hideTimerRef.current = window.setTimeout(() => {
-      setControlsVisible(false);
-      setServerMenuOpen(false);
-    }, 2600);
-  }, []);
-
-  const clearStallTimer = useCallback(() => {
-    if (stallTimerRef.current !== null) {
-      window.clearTimeout(stallTimerRef.current);
-      stallTimerRef.current = null;
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
     }
   }, []);
 
+  const scheduleHideControls = useCallback(() => {
+    clearHideTimer();
+    setControlsVisible(true);
+    hideTimerRef.current = window.setTimeout(() => {
+      setControlsVisible(false);
+      hideTimerRef.current = null;
+    }, LIVE_MATCH_HUD_TIMEOUT_MS);
+  }, [clearHideTimer]);
+
   const destroyPlayback = useCallback(() => {
-    clearStallTimer();
     if (hlsRef.current) {
       try {
         hlsRef.current.destroy();
@@ -116,14 +112,42 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
         // Ignore older webOS teardown errors
       }
     }
-  }, [clearStallTimer]);
+  }, []);
 
   useEffect(() => {
     return () => {
+      clearHideTimer();
+      if (revealTimerRef.current !== null) {
+        window.clearTimeout(revealTimerRef.current);
+        revealTimerRef.current = null;
+      }
       destroyPlayback();
       void destroyMatchSession(sessionId);
     };
-  }, [destroyPlayback, sessionId]);
+  }, [clearHideTimer, destroyPlayback, sessionId]);
+
+  // Match Android's REVEAL_FAILSAFE_MS (1000ms): keep embed hidden behind pure black
+  // while initial chrome settles so nothing flashes during load.
+  useEffect(() => {
+    if (!useEmbedOnly || !safeEmbedUrl) {
+      setEmbedRevealed(false);
+      return;
+    }
+    setEmbedRevealed(false);
+    if (revealTimerRef.current !== null) {
+      window.clearTimeout(revealTimerRef.current);
+    }
+    revealTimerRef.current = window.setTimeout(() => {
+      revealTimerRef.current = null;
+      setEmbedRevealed(true);
+    }, REVEAL_FAILSAFE_MS);
+    return () => {
+      if (revealTimerRef.current !== null) {
+        window.clearTimeout(revealTimerRef.current);
+        revealTimerRef.current = null;
+      }
+    };
+  }, [useEmbedOnly, safeEmbedUrl]);
 
   useEffect(() => {
     if (useEmbedOnly || !activeServer || !videoRef.current) return;
@@ -153,41 +177,39 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
       }
     };
 
-      const safePlay = (): Promise<void> => {
-        try {
-          return Promise.resolve(video.play());
-        } catch (err) {
-          return Promise.reject(err);
-        }
-      };
+    const safePlay = (): Promise<void> => {
+      try {
+        return Promise.resolve(video.play());
+      } catch (err) {
+        return Promise.reject(err);
+      }
+    };
 
-      const tryAutoplayVideo = () => {
-        void safePlay()
-          .then(() => {
-            if (!cancelled) {
-              setLoading(false);
-              setBuffering(false);
-              setIsPlaying(true);
-            }
-          })
-          .catch(() => {
-            if (cancelled) return;
-            video.muted = true;
-            setIsMuted(true);
-            void safePlay()
-              .then(() => {
-                if (!cancelled) {
-                  setLoading(false);
-                  setBuffering(false);
-                  setIsPlaying(true);
-                }
-              })
-              .catch(() => {
-                if (cancelled) return;
+    const tryAutoplayVideo = () => {
+      void safePlay()
+        .then(() => {
+          if (!cancelled) {
+            setLoading(false);
+            setBuffering(false);
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          video.muted = true;
+          void safePlay()
+            .then(() => {
+              if (!cancelled) {
+                setLoading(false);
+                setBuffering(false);
+              }
+            })
+            .catch(() => {
+              if (!cancelled) {
                 tryFallbackOrError();
-              });
-          });
-      };
+              }
+            });
+        });
+    };
 
     if (Hls.isSupported()) {
       const hls = new Hls({
@@ -247,22 +269,23 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
 
     return () => {
       disposed = true;
-      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+      clearHideTimer();
       if (enteredFs) {
         void exitFullscreenSafe();
       }
     };
-  }, []);
+  }, [clearHideTimer]);
 
+  // 1:1 port of MatchPlayerUiController.kt key handling:
+  // - Back exits immediately in both embed and HLS modes.
+  // - In embed mode, D-pad/OK pass directly to the sandboxed embed.
+  // - In HLS mode, pause/play-pause/space/rewind/fast-forward/next/prev are strictly blocked,
+  //   and D-pad/OK/Menu reveal only the minimal top-left Back + server pills row.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isBackEvent(e)) {
         e.preventDefault();
         e.stopPropagation();
-        if (serverMenuOpen) {
-          setServerMenuOpen(false);
-          return;
-        }
         onClose();
         return;
       }
@@ -272,20 +295,15 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
       const video = videoRef.current;
       if (video && video.muted && !e.metaKey && !e.ctrlKey && !e.altKey) {
         video.muted = false;
-        setIsMuted(false);
       }
-      if (e.keyCode === WEBOS_KEYCODES.PLAY || e.keyCode === WEBOS_KEYCODES.PAUSE || e.key === ' ') {
+      if (isForbiddenLiveMatchMediaKey(e.key, e.keyCode)) {
         e.preventDefault();
         e.stopPropagation();
-        scheduleHideControls();
-        if (!video) return;
-        if (video.paused) void video.play().catch(() => {});
-        else video.pause();
         return;
       }
 
       const dir = getDirectionFromEvent(e);
-      if (controlsVisible || error || serverMenuOpen) {
+      if (controlsVisible || error) {
         if (dir) {
           e.preventDefault();
           e.stopPropagation();
@@ -298,21 +316,19 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
           if (!error) scheduleHideControls();
           return;
         }
-      } else if (dir || isOkEvent(e)) {
+      } else if (dir || isOkEvent(e) || e.keyCode === 457 || e.key === 'ContextMenu') {
         e.preventDefault();
         e.stopPropagation();
         scheduleHideControls();
         return;
       }
-
-      scheduleHideControls();
     };
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [scheduleHideControls, serverMenuOpen, onClose, useEmbedOnly, controlsVisible, error]);
+  }, [scheduleHideControls, onClose, useEmbedOnly, controlsVisible, error]);
 
   useEffect(() => {
     if (error) {
@@ -320,47 +336,46 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
       return () => window.clearTimeout(id);
     }
     if (controlsVisible && !useEmbedOnly) {
-      const id = window.setTimeout(() => focusFirstInScope('[data-player-primary="true"]'), 40);
+      const selector = servers.length > 0 ? '[data-match-server-active="true"]' : '[data-match-back="true"]';
+      const id = window.setTimeout(() => focusFirstInScope(selector), 40);
       return () => window.clearTimeout(id);
     }
-  }, [controlsVisible, error, useEmbedOnly]);
-
-  const togglePlay = () => {
-    const video = videoRef.current;
-    if (!video) return;
-    if (video.paused) void video.play().catch(() => {});
-    else video.pause();
-    scheduleHideControls();
-  };
-
-  const toggleMute = () => {
-    const video = videoRef.current;
-    if (!video) return;
-    video.muted = !video.muted;
-    setIsMuted(video.muted);
-    scheduleHideControls();
-  };
+  }, [controlsVisible, error, useEmbedOnly, servers.length]);
 
   const title =
     match.homeName && match.awayName ? `${match.homeName} vs ${match.awayName}` : 'Live Match';
 
-  // Embed-only matches: ZERO overlay menus, ZERO back button, ZERO click interceptors.
-  // User controls the embedded player's own UI directly and exits with the remote Back key.
+  // Embed-only matches (1:1 port of MatchWebEmbedViewManager.kt):
+  // - Pure black zero-UI fullscreen edge-to-edge playback (no back pill, no title, no overlays).
+  // - Hidden at opacity 0 until onLoad or REVEAL_FAILSAFE_MS (1000ms) so initial chrome never flashes.
+  // - Strictly sandboxed (no allow-popups, no allow-top-navigation, no allow-modals) to block
+  //   ad popups, forced redirects, and alert/confirm/prompt dialogs.
   if (useEmbedOnly && safeEmbedUrl) {
     return (
       <div
         ref={containerRef}
         data-focus-scope="modal"
+        data-match-mode="embed"
         className="fixed bottom-0 left-0 right-0 top-0 z-50 h-screen w-screen overflow-hidden bg-black"
       >
         <iframe
           src={safeEmbedUrl}
           title={title}
-          sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
+          sandbox={getEmbedIframeSandbox()}
           allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
-          allowFullScreen
+          scrolling="no"
+          frameBorder={0}
           referrerPolicy="strict-origin-when-cross-origin"
-          className="fixed bottom-0 left-0 right-0 top-0 h-screen w-screen border-0 bg-black"
+          onLoad={() => {
+            if (revealTimerRef.current !== null) {
+              window.clearTimeout(revealTimerRef.current);
+              revealTimerRef.current = null;
+            }
+            setEmbedRevealed(true);
+          }}
+          className={`fixed bottom-0 left-0 right-0 top-0 h-screen w-screen border-0 bg-black transition-opacity duration-150 ${
+            embedRevealed ? 'opacity-100' : 'opacity-0'
+          }`}
         />
       </div>
     );
@@ -370,40 +385,51 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
     <div
       ref={containerRef}
       data-focus-scope="modal"
+      data-match-mode="hls"
       className="fixed bottom-0 left-0 right-0 top-0 z-50 h-screen w-screen overflow-hidden bg-black text-[#F4F1EA]"
       onMouseMove={scheduleHideControls}
       onClick={() => {
         const v = videoRef.current;
         if (v && v.muted) {
           v.muted = false;
-          setIsMuted(false);
         }
-        scheduleHideControls();
+        if (controlsVisible) {
+          clearHideTimer();
+          setControlsVisible(false);
+        } else {
+          scheduleHideControls();
+        }
       }}
     >
       <video
-          ref={videoRef}
-          playsInline
-          autoPlay
-          className="fixed bottom-0 left-0 right-0 top-0 h-screen w-screen bg-black object-contain"
-          onPlay={() => {
-            setIsPlaying(true);
-            setBuffering(false);
-            setLoading(false);
-          }}
-          onPause={() => setIsPlaying(false)}
-          onWaiting={() => setBuffering(true)}
-          onPlaying={() => {
-            setBuffering(false);
-            setLoading(false);
-          }}
-          onError={() => {
-            if (!loading) {
-              setError('Stream unavailable.');
-              setBuffering(false);
+        ref={videoRef}
+        playsInline
+        autoPlay
+        className="fixed bottom-0 left-0 right-0 top-0 h-screen w-screen bg-black object-contain"
+        onPlay={() => {
+          setBuffering(false);
+          setLoading(false);
+        }}
+        onWaiting={() => setBuffering(true)}
+        onPlaying={() => {
+          const v = videoRef.current;
+          if (v && v.muted) {
+            try {
+              v.muted = false;
+            } catch {
+              // Ignore browser autoplay policy rejection
             }
-          }}
-        />
+          }
+          setBuffering(false);
+          setLoading(false);
+        }}
+        onError={() => {
+          if (!loading) {
+            setError('Stream unavailable.');
+            setBuffering(false);
+          }
+        }}
+      />
 
       {(loading || buffering) && !error && (
         <div className="pointer-events-none fixed bottom-0 left-0 right-0 top-0 flex items-center justify-center">
@@ -424,7 +450,8 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
                 data-focusable="true"
                 data-player-retry="true"
                 data-focus-scale="subtle"
-                onClick={() => {
+                onClick={(e) => {
+                  e.stopPropagation();
                   setMirrorIdx(0);
                   setAttemptSeq((n) => n + 1);
                 }}
@@ -438,22 +465,25 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
                   type="button"
                   data-focusable="true"
                   data-focus-scale="subtle"
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.stopPropagation();
                     setServerIdx((i) => (i + 1) % servers.length);
                     setMirrorIdx(0);
                     setError(null);
                   }}
-                  className="zen-btn-secondary m-[0.375rem] flex h-[2.75rem] items-center px-[1.25rem] text-[0.875rem] font-medium"
+                  className="zen-btn-secondary m-[0.375rem] h-[2.75rem] px-[1.25rem] text-[0.875rem] font-medium"
                 >
-                  <Server className="mr-[0.5rem] h-[1.0625rem] w-[1.0625rem] text-[#D4AF37]" />
-                  <span>Next Server</span>
+                  Next Server
                 </button>
               )}
               <button
                 type="button"
                 data-focusable="true"
                 data-focus-scale="subtle"
-                onClick={onClose}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose();
+                }}
                 className="zen-btn-secondary m-[0.375rem] h-[2.75rem] px-[1.25rem] text-[0.875rem] font-medium text-[#9E9B93]"
               >
                 Back
@@ -463,142 +493,68 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
         </div>
       )}
 
-      {/* Minimal Top Scrim */}
+      {/* Minimal Top-Left Row (1:1 port of MatchPlayerUiController.kt):
+          Back icon + horizontal server pills ONLY — no title, no bottom bar,
+          no pause/mute/reload clutter. Hidden at opacity-0 until remote/pointer input. */}
       <div
-        className={`fixed left-0 right-0 top-0 z-20 flex items-center justify-between px-[1rem] pb-[2rem] pt-[1rem] transition-opacity duration-150 sm:px-[2.5rem] sm:pb-[2.5rem] sm:pt-[1.5rem] ${
+        data-match-hud="true"
+        className={`fixed left-0 right-0 top-0 z-20 flex items-center px-[1rem] pb-[2rem] pt-[1rem] transition-opacity duration-200 sm:px-[2rem] sm:pb-[2.5rem] sm:pt-[1.5rem] ${
           controlsVisible && !error ? 'pointer-events-none opacity-100' : 'pointer-events-none opacity-0'
         }`}
         style={{
-          background: 'linear-gradient(to bottom, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0.45) 60%, rgba(0,0,0,0) 100%)',
+          background:
+            'linear-gradient(to bottom, rgba(0,0,0,0.82) 0%, rgba(0,0,0,0.35) 60%, rgba(0,0,0,0) 100%)',
         }}
       >
         <div
-          className={`flex min-w-0 flex-1 items-center pr-[0.5rem] ${
+          className={`flex min-w-0 items-center ${
             controlsVisible && !error ? 'pointer-events-auto' : 'pointer-events-none'
           }`}
         >
           <button
             type="button"
             data-focusable="true"
+            data-match-back="true"
             data-focus-scale="subtle"
             onClick={(e) => {
               e.stopPropagation();
               onClose();
             }}
             aria-label="Back"
-            className="zen-vod-icon-btn flex h-[2.75rem] w-[2.75rem] shrink-0 items-center justify-center text-[#F4F1EA]"
+            className="zen-vod-icon-btn mr-[0.75rem] flex h-[3rem] w-[3rem] shrink-0 items-center justify-center text-[#F4F1EA]"
           >
-            <ZenBackIcon className="h-[1.1875rem] w-[1.1875rem]" />
+            <ZenBackIcon className="h-[1.25rem] w-[1.25rem]" />
           </button>
-          <h1 className="font-arabic ml-[0.75rem] min-w-0 flex-1 truncate font-display text-[1rem] font-semibold text-[#F4F1EA] sm:ml-[1rem] sm:text-[1.125rem]">
-            {title}
-          </h1>
-        </div>
 
-        <div
-          className={`flex shrink-0 items-center ${
-            controlsVisible && !error ? 'pointer-events-auto' : 'pointer-events-none'
-          }`}
-        >
-          {servers.length > 1 && (
-            <div className="relative">
-              <button
-                type="button"
-                data-focusable="true"
-                data-focus-scale="subtle"
-                onClick={() => {
-                  setServerMenuOpen((o) => !o);
-                  scheduleHideControls();
-                }}
-                aria-label={activeServer?.name || 'Servers'}
-                className="zen-vod-pill flex h-[2.75rem] items-center px-[0.875rem] text-[0.8125rem] font-medium text-[#F4F1EA]"
-              >
-                <Server className="mr-[0.45rem] h-[1rem] w-[1rem] text-[#D4AF37]" />
-                <span>{activeServer?.name || 'Servers'}</span>
-              </button>
-              {serverMenuOpen && (
-                <div className="zen-scroll absolute right-0 top-[3.125rem] z-30 max-h-[16rem] min-w-[12rem] rounded-[0.875rem] border border-[#2B2823] bg-[#191714] p-[0.375rem] shadow-2xl">
-                  {servers.map((srv, idx) => (
-                    <button
-                      key={`${srv.name}-${idx}`}
-                      type="button"
-                      data-focusable="true"
-                      data-focus-scale="subtle"
-                      onClick={() => {
-                        setServerIdx(idx);
-                        setMirrorIdx(0);
-                        setServerMenuOpen(false);
-                        scheduleHideControls();
-                      }}
-                      className={`flex w-full items-center justify-between rounded-[0.55rem] px-[0.875rem] py-[0.625rem] text-left text-[0.84375rem] font-medium ${
-                        idx === serverIdx
-                          ? 'bg-[#262215] text-[#D4AF37]'
-                          : 'text-[#F4F1EA] hover:bg-[#23201B]'
-                      }`}
-                    >
-                      <span className="truncate">{srv.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
+          {servers.length > 0 && (
+            <div className="zen-scroll flex min-w-0 items-center overflow-x-auto py-[0.25rem]">
+              {servers.map((srv, idx) => {
+                const selected = idx === serverIdx;
+                return (
+                  <button
+                    key={`${srv.name}-${idx}`}
+                    type="button"
+                    data-focusable="true"
+                    data-match-server-active={selected ? 'true' : undefined}
+                    data-focus-scale="subtle"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setServerIdx(idx);
+                      setMirrorIdx(0);
+                      setError(null);
+                      scheduleHideControls();
+                    }}
+                    className={`zen-vod-pill flex h-[3rem] shrink-0 items-center whitespace-nowrap px-[1rem] text-[0.8125rem] font-bold ${
+                      idx < servers.length - 1 ? 'mr-[0.5rem]' : ''
+                    } ${selected ? 'text-[#D4AF37]' : 'text-[#F4F1EA]'}`}
+                  >
+                    {srv.name}
+                  </button>
+                );
+              })}
             </div>
           )}
-
-          <button
-            type="button"
-            data-focusable="true"
-            data-focus-scale="subtle"
-            onClick={() => {
-              setMirrorIdx(0);
-              setAttemptSeq((n) => n + 1);
-            }}
-            aria-label="Reload"
-            className="zen-vod-icon-btn ml-[0.5rem] flex h-[2.75rem] w-[2.75rem] items-center justify-center text-[#F4F1EA]"
-          >
-            <ZenRefreshIcon className="h-[1.125rem] w-[1.125rem]" />
-          </button>
         </div>
-      </div>
-
-      {/* Bottom Scrim */}
-      <div
-        className={`fixed bottom-0 left-0 right-0 z-20 flex items-center justify-between px-[1rem] pb-[1.5rem] pt-[3rem] transition-opacity duration-150 sm:px-[2.5rem] sm:pb-[2rem] sm:pt-[3.5rem] ${
-          controlsVisible && !error ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
-        }`}
-        style={{
-          background: 'linear-gradient(to top, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0.52) 60%, rgba(0,0,0,0) 100%)',
-        }}
-      >
-        <button
-          type="button"
-          data-focusable="true"
-          data-player-primary="true"
-          data-focus-scale="subtle"
-          aria-label={isPlaying ? 'Pause' : 'Play'}
-          onClick={togglePlay}
-          className="zen-vod-play-btn flex h-[3rem] w-[3rem] items-center justify-center"
-        >
-          {isPlaying ? (
-            <ZenPauseIcon className="h-[1.25rem] w-[1.25rem]" />
-          ) : (
-            <ZenPlayIcon className="h-[1.25rem] w-[1.25rem] translate-x-0.5" />
-          )}
-        </button>
-
-        <button
-          type="button"
-          data-focusable="true"
-          data-focus-scale="subtle"
-          onClick={toggleMute}
-          aria-label={isMuted ? 'Unmute' : 'Mute'}
-          className="zen-vod-icon-btn flex h-[2.75rem] w-[2.75rem] items-center justify-center text-[#F4F1EA]"
-        >
-          {isMuted ? (
-            <VolumeX className="h-[1.0625rem] w-[1.0625rem] text-[#E05353]" />
-          ) : (
-            <Volume2 className="h-[1.0625rem] w-[1.0625rem]" />
-          )}
-        </button>
       </div>
     </div>
   );

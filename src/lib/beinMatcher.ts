@@ -27,12 +27,17 @@ export function normalizeArabicDigits(input: string): string {
     .replace(/۹/g, '9');
 }
 
-const CLUB_PREFIX_RE = /^(?:fc|cf|sc|ac|afc|sfc|as|ss|ssc|sv|vfb|vfl|rb|cd|ud|rcd|rc|sd|us|fsv|tsg|nk|fk|sk|bk)\s+/i;
-const CLUB_SUFFIX_RE = /\s+(?:fc|cf|sc|ac|afc|sfc|fk|sk|bk)$/i;
+const CLUB_PREFIX_RE = /^(?:fc|cf|sc|ac|afc|sfc|as|ss|ssc|sv|vfb|vfl|rb|cd|ud|rcd|rc|sd|us|fsv|tsg|nk|fk|sk|bk|club|ca)\s+/i;
+const CLUB_SUFFIX_RE = /\s+(?:fc|cf|sc|ac|afc|sfc|fk|sk|bk|club|ca|ac|sc|cf)$/i;
+
+function stripClubTagsAndCountrySuffixes(raw: string): string {
+  // Remove trailing/embedded parenthetical country/qualifier tags like "(KSA)", "(UAE)", "(EGY)"
+  return raw.replace(/\([^)]*\)/g, ' ');
+}
 
 export function normalizeTeamName(raw: string): string {
   if (!raw) return '';
-  const nfd = raw.normalize('NFD').toLowerCase();
+  const nfd = stripClubTagsAndCountrySuffixes(raw).normalize('NFD').toLowerCase();
   let out = '';
   for (let i = 0; i < nfd.length; i++) {
     const ch = nfd[i];
@@ -55,13 +60,17 @@ export function normalizeTeamName(raw: string): string {
     else if (code >= 0x0300 && code <= 0x036f) continue;
     else out += ch;
   }
-  return out
+  let cleaned = out
     .replace(/[^a-z0-9\u00c0-\u024f\u0400-\u04ff\u0621-\u064a\u0660-\u0669\u0671-\u06d5\u06f0-\u06f9\s]/gi, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .replace(CLUB_PREFIX_RE, '')
-    .replace(CLUB_SUFFIX_RE, '')
     .trim();
+  // Strip repeated leading/trailing generic club tokens (e.g. "Al Nassr Club (KSA)" -> "al nassr")
+  for (let i = 0; i < 2; i++) {
+    const next = cleaned.replace(CLUB_PREFIX_RE, '').replace(CLUB_SUFFIX_RE, '').trim();
+    if (next === cleaned) break;
+    cleaned = next;
+  }
+  return cleaned;
 }
 
 export function stripArabicDefiniteArticle(normalized: string): string {
@@ -90,9 +99,23 @@ const ALIAS_GROUPS: Array<[string, string[]]> = [
   ['fulham', ['فولهام', 'fulham']],
   ['brentford', ['برينتفورد', 'brentford']],
   ['crystalpalace', ['كريستال بالاس', 'crystal palace']],
-  ['nottingham', ['نوتنغهام فورست', 'نوتينغهام فورست', 'nottingham forest']],
+  ['nottingham', ['نوتنغهام فورست', 'نوتينغهام فورست', 'نوتنجهام فورست', 'نوتنجهام', 'نوتنغهام', 'nottingham forest', 'nottm forest', 'nottingham']],
   ['bournemouth', ['بورنموث', 'bournemouth']],
   ['leicester', ['ليستر سيتي', 'ليستر', 'leicester', 'leicester city']],
+  ['coventry', ['كوفنتري سيتي', 'كوفنتري', 'coventry city', 'coventry']],
+  ['hull', ['هال سيتي', 'هال', 'hull city', 'hull']],
+  ['leeds', ['ليدز يونايتد', 'ليدز', 'leeds united', 'leeds']],
+  ['ipswich', ['إيبسويتش تاون', 'ايبسويتش تاون', 'ايبسويتش', 'ipswich town', 'ipswich']],
+  ['southampton', ['ساوثهامبتون', 'southampton']],
+  ['burnley', ['بيرنلي', 'burnley']],
+  ['sunderland', ['سندرلاند', 'sunderland']],
+  ['sheffieldutd', ['شيفيلد يونايتد', 'sheffield united']],
+  ['middlesbrough', ['ميدلزبره', 'middlesbrough']],
+  ['blackburn', ['بلاكبيرن', 'بلاكبيرن روفرز', 'blackburn rovers', 'blackburn']],
+  ['birmingham', ['برمنغهام', 'برمنجهام', 'birmingham city', 'birmingham']],
+  ['norwich', ['نوريتش سيتي', 'نوريتش', 'norwich city', 'norwich']],
+  ['watford', ['واتفورد', 'watford']],
+  ['westbrom', ['وست بروميتش', 'west bromwich albion', 'west brom']],
   // La Liga
   ['realmadrid', ['ريال مدريد', 'real madrid']],
   ['barcelona', ['برشلونة', 'برشلونه', 'برسا', 'barcelona', 'barca']],
@@ -208,25 +231,40 @@ const ALIAS_GROUPS: Array<[string, string[]]> = [
   ['bocajuniors', ['بوكا جونيورز', 'boca juniors']],
   // MENA / Africa / Asia
   ['alhilal', ['الهلال', 'الهلال السعودي', 'hilal', 'al hilal']],
-  ['alnassr', ['النصر', 'النصر السعودي', 'nassr', 'al nassr']],
+  ['alnassr', ['النصر', 'النصر السعودي', 'نصر', 'nassr', 'al nassr', 'al-nassr']],
+  ['alwasl', ['الوصل', 'الوصل الاماراتي', 'وصل', 'al wasl', 'al-wasl', 'wasl']],
   ['alittihad', ['الاتحاد', 'الاتحاد السعودي', 'اتحاد جدة', 'ittihad', 'al ittihad']],
   ['alahly', ['الأهلي', 'الاهلي', 'الأهلي المصري', 'اهلي', 'al ahly', 'ahly']],
   ['alahlisa', ['الأهلي السعودي', 'اهلي جدة', 'al ahli saudi']],
   ['zamalek', ['الزمالك', 'zamalek']],
   ['pyramids', ['بيراميدز', 'pyramids']],
-  ['esperance', ['الترجي', 'الترجي التونسي', 'ترجي', 'esperance']],
-  ['wydad', ['الوداد', 'الوداد الرياضي', 'وداد', 'wydad']],
-  ['raja', ['الرجاء', 'الرجاء الرياضي', 'الرجاء البيضاوي', 'رجاء', 'raja']],
+  ['esperance', ['الترجي', 'الترجي التونسي', 'ترجي', 'esperance', 'est']],
+  ['wydad', ['الوداد', 'الوداد الرياضي', 'الوداد البيضاوي', 'وداد', 'wydad', 'wydad ac', 'wac']],
+  ['wydadtemara', ['الوداد الرياضي تمارة', 'وداد تمارة', 'wydad temara', 'widad temara']],
+  ['raja', ['الرجاء', 'الرجاء الرياضي', 'الرجاء البيضاوي', 'رجاء', 'raja', 'raja ca', 'rca']],
   ['rsberkane', ['نهضة بركان', 'بركان', 'rs berkane', 'berkane']],
   ['far', ['الجيش الملكي', 'as far', 'far rabat']],
-  ['alsadd', ['السد', 'al sadd']],
+  ['tanger', ['اتحاد طنجة', 'إتحاد طنجة', 'ittihad tanger', 'ir tanger']],
+  ['hassania', ['حسنية أكادير', 'حسنية اكادير', 'hassania agadir', 'husa']],
+  ['dhj', ['الدفاع الحسني الجديدي', 'دفاع الحسني الجديدي', 'difaa el jadida', 'dhj']],
+  ['tiznit', ['اتحاد امل تيزنيت', 'إتحاد أمل تيزنيت', 'امل تيزنيت', 'amal tiznit']],
+  ['clubafricain', ['النادي الافريقي', 'النادي الإفريقي', 'club africain']],
+  ['mcalger', ['مولودية الجزائر', 'mc alger']],
+  ['crb', ['شباب بلوزداد', 'belouizdad', 'cr belouizdad']],
+  ['orlandopirates', ['أورلاندو بايرتس', 'اورلاندو بايرتس', 'orlando pirates']],
+  ['alsadd', ['السد', 'السد القطري', 'al sadd']],
   ['alduhail', ['الدحيل', 'al duhail']],
-  ['alain', ['العين', 'al ain']],
-  ['shababalahli', ['شباب الأهلي', 'shabab al ahli']],
+  ['algharafa', ['الغرافة', 'al gharafa']],
+  ['alain', ['العين', 'العين الاماراتي', 'al ain']],
+  ['shababalahli', ['شباب الأهلي', 'شباب الاهلي', 'shabab al ahli']],
   ['mamelodi', ['صن داونز', 'ماميلودي صن داونز', 'sundowns', 'mamelodi sundowns']],
   ['alshabab', ['الشباب', 'الشباب السعودي', 'al shabab']],
   ['alettifaq', ['الاتفاق', 'al ettifaq']],
   ['alqadsiah', ['القادسية', 'al qadsiah']],
+  ['esteghlal', ['استقلال', 'استقلال طهران', 'esteghlal']],
+  ['alfaisaly', ['الفيصلي', 'al faisaly']],
+  ['alnahda', ['النهضة', 'al nahda']],
+  ['neftchi', ['نيفتشي', 'pfc neftchi', 'neftchi']],
 ];
 
 const MULTILINGUAL_ALIASES = new Map<string, string>();
@@ -292,6 +330,25 @@ export function jaroWinkler(s1: string, s2: string): number {
   return jaro + prefix * 0.1 * (1.0 - jaro);
 }
 
+function isConflictingDistinctClubAlias(aliasA: string, aliasB: string): boolean {
+  return Boolean(aliasA && aliasB && aliasA !== aliasB);
+}
+
+// Distinct sub-club/city/reserve modifiers that must not collide teams sharing a parent club name (e.g. "الوداد الرياضي تمارة" vs "الوداد الرياضي")
+const DISTINCT_MODIFIER_TOKENS = new Set([
+  'تماره', 'temara', 'سلا', 'sale', 'طرابلس', 'tripoli',
+  'youth', 'u19', 'u20', 'u21', 'u23', 'women', 'feminin', 'ladies', 'reserves', 'castilla',
+]);
+
+function hasConflictingModifier(tokensA: string[], tokensB: string[]): boolean {
+  const setA = new Set(tokensA);
+  const setB = new Set(tokensB);
+  for (const mod of DISTINCT_MODIFIER_TOKENS) {
+    if (setA.has(mod) !== setB.has(mod)) return true;
+  }
+  return false;
+}
+
 export function isSameTeam(nameA: string, nameB: string): boolean {
   if (!nameA || !nameB) return false;
   const normA = normalizeTeamName(nameA);
@@ -304,7 +361,16 @@ export function isSameTeam(nameA: string, nameB: string): boolean {
 
   const aliasA = MULTILINGUAL_ALIASES.get(noAlA) || '';
   const aliasB = MULTILINGUAL_ALIASES.get(noAlB) || '';
-  if (aliasA && aliasB && aliasA === aliasB) return true;
+  if (aliasA && aliasB) {
+    return aliasA === aliasB;
+  }
+
+  const rawTokensA = noAlA.split(/[\s\-_/]+/).filter(Boolean);
+  const rawTokensB = noAlB.split(/[\s\-_/]+/).filter(Boolean);
+  if (hasConflictingModifier(rawTokensA, rawTokensB)) return false;
+
+  // If one side resolves cleanly to a canonical club alias and the other has an extra city/qualifier modifier, do not fuzzy-collide
+  if (isConflictingDistinctClubAlias(aliasA, aliasB)) return false;
 
   const tokensA = extractSignificantTokens(noAlA);
   const tokensB = extractSignificantTokens(noAlB);
@@ -313,11 +379,11 @@ export function isSameTeam(nameA: string, nameB: string): boolean {
       if (tA === tB) return true;
       if (tA.length >= 4 && tB.length >= 4) {
         if (tA.includes(tB) || tB.includes(tA)) return true;
-        if (jaroWinkler(tA, tB) >= 0.82) return true;
+        if (jaroWinkler(tA, tB) >= 0.85) return true;
       }
     }
   }
-  if (noAlA.length >= 4 && noAlB.length >= 4 && jaroWinkler(noAlA, noAlB) >= 0.82) {
+  if (noAlA.length >= 4 && noAlB.length >= 4 && jaroWinkler(noAlA, noAlB) >= 0.85) {
     return true;
   }
   return false;
@@ -343,41 +409,37 @@ export function computeMatchSimilarityScore(
   const hMatchesA = isSameTeam(clicked.homeName, candidate.awayName);
   const aMatchesH = isSameTeam(clicked.awayName, candidate.homeName);
 
+  const durationMin =
+    candidate.stopEpochMs > candidate.startEpochMs
+      ? (candidate.stopEpochMs - candidate.startEpochMs) / 60_000
+      : 0;
+  // Live broadcasts in beIN XMLTV typically span 135-190 min (pre-show + match), vs 100-120 min replays
+  const liveDurationBonus = durationMin >= 135 ? 60 : durationMin >= 90 ? 15 : -80;
+
   if ((hMatchesH && aMatchesA) || (hMatchesA && aMatchesH)) {
-    let score = 1000;
+    let score = 1000 + liveDurationBonus;
     if (clicked.startEpochMs > 0 && candidate.startEpochMs > 0) {
       const diffMin = Math.abs(clicked.startEpochMs - candidate.startEpochMs) / 60_000;
-      score -= Math.min(300, Math.floor(diffMin));
+      score -= Math.min(250, Math.floor(diffMin));
     }
     return score;
-  }
-
-  if (hMatchesH || aMatchesA || hMatchesA || aMatchesH) {
-    if (clicked.startEpochMs > 0 && candidate.startEpochMs > 0) {
-      const diffMin = Math.abs(clicked.startEpochMs - candidate.startEpochMs) / 60_000;
-      if (diffMin <= 180) {
-        return 500 - Math.min(200, Math.floor(diffMin));
-      }
-    } else {
-      return 400;
-    }
   }
 
   const rawTitle = candidate.rawTitle || '';
   if (rawTitle) {
     const titleHome = isTeamInText(clicked.homeName, rawTitle);
     const titleAway = isTeamInText(clicked.awayName, rawTitle);
-    if (titleHome && titleAway) return 900;
-    if (titleHome || titleAway) {
+    if (titleHome && titleAway) {
+      let score = 920 + liveDurationBonus;
       if (clicked.startEpochMs > 0 && candidate.startEpochMs > 0) {
         const diffMin = Math.abs(clicked.startEpochMs - candidate.startEpochMs) / 60_000;
-        if (diffMin <= 180) return 450 - Math.min(200, Math.floor(diffMin));
-      } else {
-        return 350;
+        score -= Math.min(250, Math.floor(diffMin));
       }
+      return score;
     }
   }
 
+  // Do not allow single-team matching to falsely map "Team A vs Team B" onto "Team A vs Team C"
   return 0;
 }
 
@@ -397,4 +459,32 @@ export function findBeinChannelInSchedule(
     }
   }
   return bestChannel;
+}
+
+/**
+ * Pure helper to annotate a match list with matched beIN SPORTS 1-9 channel numbers
+ * and produce a serializable matchId -> channelNumber cache map.
+ */
+export function annotateMatchesWithSchedule(
+  matches: SportMatch[],
+  schedule: BeinScheduleEntry[]
+): { matches: SportMatch[]; channelMap: Record<string, number> } {
+  const channelMap: Record<string, number> = {};
+  if (!matches.length) return { matches, channelMap };
+  const annotated = matches.map((m) => {
+    const chNum = findBeinChannelInSchedule(m, schedule);
+    if (!chNum) {
+      if (m.beinChannelNumber || m.channelLabel) {
+        return { ...m, beinChannelNumber: null, channelLabel: undefined };
+      }
+      return m;
+    }
+    channelMap[m.id] = chNum;
+    return {
+      ...m,
+      beinChannelNumber: chNum,
+      channelLabel: `beIN SPORTS ${chNum}`,
+    };
+  });
+  return { matches: annotated, channelMap };
 }

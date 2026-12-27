@@ -11,6 +11,7 @@ interface ZenDialogProps {
   open: boolean;
   title: string;
   subtitle?: string;
+  allowSubtitleWrap?: boolean;
   maxWidthClass?: string;
   onClose: () => void;
   disableBackdropClose?: boolean;
@@ -21,6 +22,7 @@ export const ZenDialog: React.FC<ZenDialogProps> = ({
   open,
   title,
   subtitle,
+  allowSubtitleWrap = false,
   maxWidthClass = 'max-w-[29rem]',
   onClose,
   disableBackdropClose = false,
@@ -99,7 +101,11 @@ export const ZenDialog: React.FC<ZenDialogProps> = ({
             {title}
           </h2>
           {subtitle && (
-            <p className="font-arabic mt-[0.25rem] truncate text-[0.75rem] text-[#9E9B93]">
+            <p
+              className={`font-arabic mt-[0.25rem] text-[0.75rem] text-[#9E9B93] ${
+                allowSubtitleWrap ? 'line-clamp-3 leading-snug' : 'truncate'
+              }`}
+            >
               {subtitle}
             </p>
           )}

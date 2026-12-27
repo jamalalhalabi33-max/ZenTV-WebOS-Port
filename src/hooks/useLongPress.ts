@@ -278,7 +278,13 @@ export function useLongPress<T extends HTMLElement = HTMLButtonElement>(
       e.preventDefault();
       e.stopPropagation();
       // Guarded: if this hold already triggered via timer/key/contextmenu, ignore completely
-      fireLongPressOnce('pointer');
+      const fired = fireLongPressOnce('pointer');
+      if (fired && !pointerHeldRef.current && !keyHeldRef.current) {
+        const now = Date.now();
+        lastReleasedAfterLongAtRef.current = now;
+        firedForHoldRef.current = false;
+        notifyGlobalLongPressReleased('pointer', now);
+      }
     },
     [fireLongPressOnce]
   );

@@ -286,16 +286,42 @@ function getOrderedListWebOs(portal, mediaType, categoryId, page, search, movieI
     if (search) qp.push('search=' + encodeURIComponent(search));
   }
 
-  function load(p) {
-    return fetchJson(p.endpointUrl + '?' + qp.join('&'), buildPortalHeaders(p, p.lastToken))
+  function load(p, mode) {
+    let params = qp.slice();
+    if (!movieId && mediaType === 'itv' && mode) {
+      params = qp.filter(function (item) {
+        return item.indexOf('genre=') !== 0 && item.indexOf('category=') !== 0;
+      });
+      params.push('category=' + encodeURIComponent(mode === 'category_zero' ? '0' : cat));
+    }
+    return fetchJson(p.endpointUrl + '?' + params.join('&'), buildPortalHeaders(p, p.lastToken))
       .then(function (json) { return { json: json, portal: p }; });
   }
   const ready = portal.lastToken && portal.endpointUrl ? Promise.resolve({ portal: portal }) : authenticatePortal(portal);
   return ready
     .then(function (auth) {
-      return load(auth.portal).catch(function () {
-        return authenticatePortal(auth.portal).then(function (r) { return load(r.portal); });
+      return load(auth.portal, null).catch(function (err) {
+        if (isHostUnreachableError(err)) throw err;
+        return authenticatePortal(auth.portal).then(function (r) { return load(r.portal, null); });
       });
+    })
+    .then(function (out) {
+      const p = out.portal;
+      const js = (out.json && out.json.js) || {};
+      const data = Array.isArray(js.data) ? js.data : [];
+      if (mediaType === 'itv' && !movieId && data.length === 0 && cat === '*' && !search) {
+        return load(p, 'category')
+          .then(function (r1) {
+            const d1 = r1.json && r1.json.js && Array.isArray(r1.json.js.data) ? r1.json.js.data : [];
+            if (d1.length > 0) return r1;
+            return load(p, 'category_zero').then(function (r2) {
+              const d2 = r2.json && r2.json.js && Array.isArray(r2.json.js.data) ? r2.json.js.data : [];
+              return d2.length > 0 ? r2 : out;
+            }).catch(function () { return out; });
+          })
+          .catch(function () { return out; });
+      }
+      return out;
     })
     .then(function (out) {
       const p = out.portal;
@@ -876,7 +902,21 @@ function resolveVodPlaybackUrlWebOs(opts) {
 
 function buildEffectiveVodHeadersWebOs(session, targetUrl, rangeHdr) {
   let headers;
-  if (session.useOriginalHeaders && !session.directOnly) {
+  if (session.tokenlessMode) {
+    if (session.useOriginalHeaders && !session.directOnly) {
+      headers = buildTokenlessHeadersForTargetWebOs(session.portal, targetUrl);
+    } else {
+      headers = {
+        'User-Agent': VOD_BROWSER_UA,
+        Accept: '*/*',
+        'Accept-Language': 'en-US,en;q=0.9',
+      };
+      if (!session.directOnly && session.portal && session.portal.portalUrl) {
+        const tl = buildTokenlessHeadersForTargetWebOs(session.portal, targetUrl);
+        if (tl.Cookie) headers.Cookie = tl.Cookie;
+      }
+    }
+  } else if (session.useOriginalHeaders && !session.directOnly) {
     headers = buildPortalHeaders(session.portal, session.portal.lastToken);
   } else {
     headers = {
@@ -957,7 +997,7 @@ function vodRawRequest(targetUrl, method, headers, timeoutMs, maxRedirects, onRe
 }
 
 function refreshVodSessionForGenWebOs(session, failedGen) {
-  if (session.directOnly) return Promise.resolve(false);
+  if (session.directOnly || session.tokenlessMode) return Promise.resolve(false);
   const currentGen = Number(session.tokenGeneration || 0);
   if (failedGen < currentGen) {
     return Promise.resolve(true);
@@ -1011,7 +1051,7 @@ function openVodUpstreamWithRecoveryWebOs(session, method, rangeHdr, state, isOp
     if (state.aborted || attempt > 6) {
       return Promise.resolve(lastResult);
     }
-    if (forceRefreshBeforeFirst && !forcedRefreshDone && !session.directOnly) {
+    if (forceRefreshBeforeFirst && !forcedRefreshDone && !session.directOnly && !session.tokenlessMode) {
       forcedRefreshDone = true;
       const genBefore = Number(session.tokenGeneration || 0);
       return refreshVodSessionForGenWebOs(session, genBefore).then(function (ok) {
@@ -1247,8 +1287,330 @@ function repairPlayUrl(rawUrl, mac, streamId, preferM3u8) {
   return base + '?' + rebuilt.join('&');
 }
 
-function rawRequest(targetUrl, headers, timeoutMs, maxRedirects) {
-  const left = maxRedirects == null ? 5 : maxRedirects;
+const ZEN_HTTPS_FALLBACK_TTL_MS = 10 * 60 * 1000;
+const ZEN_HTTPS_FALLBACK_MAX = 256;
+const zenDowngradedHosts = Object.create(null);
+let zenDowngradedCount = 0;
+
+const zenHostMinIntervalMs = Object.create(null);
+const zenHostNextSlotMs = Object.create(null);
+
+const ZEN_MONTHS = {
+  jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
+  may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
+};
+
+function zenOriginKey(rawUrl) {
+  try {
+    const p = urlMod.parse(String(rawUrl || ''));
+    if (!p.protocol || !p.host) return '';
+    return (p.protocol + '//' + p.host).toLowerCase();
+  } catch (e) {
+    return '';
+  }
+}
+
+function parseRetryAfterMs(headerVal) {
+  const raw = String(headerVal || '').trim();
+  if (!raw || !/^\d+(?:\.\d+)?$/.test(raw)) return 0;
+  const sec = Number(raw);
+  if (!isFinite(sec) || sec <= 0) return 0;
+  return Math.max(500, Math.min(4000, Math.round(sec * 1000)));
+}
+
+function recordHostRateLimited(rawUrl, retryAfterMs) {
+  const key = zenOriginKey(rawUrl);
+  if (!key) return;
+  const clamped = Math.max(1150, Math.min(3000, retryAfterMs || 1150));
+  if (!zenHostMinIntervalMs[key] || clamped > zenHostMinIntervalMs[key]) {
+    zenHostMinIntervalMs[key] = clamped;
+  }
+  const next = Date.now() + clamped;
+  if (!zenHostNextSlotMs[key] || next > zenHostNextSlotMs[key]) {
+    zenHostNextSlotMs[key] = next;
+  }
+}
+
+function paceHostRequest(rawUrl) {
+  const key = zenOriginKey(rawUrl);
+  if (!key) return Promise.resolve();
+  const interval = zenHostMinIntervalMs[key] || 0;
+  if (interval <= 0) return Promise.resolve();
+  const now = Date.now();
+  const slot = zenHostNextSlotMs[key] || now;
+  const scheduled = Math.max(now, slot);
+  zenHostNextSlotMs[key] = scheduled + interval;
+  const waitMs = scheduled - now;
+  if (waitMs <= 0) return Promise.resolve();
+  return new Promise(function (resolve) {
+    setTimeout(resolve, Math.min(waitMs, 3500));
+  });
+}
+
+function isPlayPhpEndpoint(rawUrl) {
+  return /\/play\/(?:live|movie|series)\.php|\/play\/[^?#]*\.php/i.test(String(rawUrl || '').trim());
+}
+
+function toTokenlessPlayUrl(rawUrl, mediaType, preferLiveM3u8) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || !isPlayPhpEndpoint(trimmed)) return trimmed;
+  const qIdx = trimmed.indexOf('?');
+  if (qIdx < 0) return trimmed;
+  const base = trimmed.slice(0, qIdx);
+  const afterQ = trimmed.slice(qIdx + 1);
+  const hashIdx = afterQ.indexOf('#');
+  const rawQuery = hashIdx >= 0 ? afterQ.slice(0, hashIdx) : afterQ;
+  const fragment = hashIdx >= 0 ? afterQ.slice(hashIdx) : '';
+
+  const entries = [];
+  const idxMap = Object.create(null);
+  if (rawQuery.trim()) {
+    const pairs = rawQuery.split('&');
+    for (let i = 0; i < pairs.length; i++) {
+      const pair = pairs[i];
+      if (!pair) continue;
+      const eq = pair.indexOf('=');
+      const k = (eq >= 0 ? pair.slice(0, eq) : pair).trim();
+      const v = (eq >= 0 ? pair.slice(eq + 1) : '').trim();
+      if (!k) continue;
+      const lk = k.toLowerCase();
+      if (lk === 'play_token' || lk === 'token') continue;
+      if (idxMap[lk] !== undefined) {
+        entries[idxMap[lk]] = [k, v];
+      } else {
+        idxMap[lk] = entries.length;
+        entries.push([k, v]);
+      }
+    }
+  }
+  const isLive = base.toLowerCase().indexOf('/play/live.php') !== -1 || mediaType === 'itv';
+  if (isLive && preferLiveM3u8) {
+    const extIdx = idxMap.extension;
+    const curExt = extIdx !== undefined ? entries[extIdx][1].toLowerCase() : '';
+    if (!curExt || curExt === 'null' || curExt === 'undefined' || curExt === 'hls' || curExt === 'ts') {
+      if (extIdx !== undefined) entries[extIdx][1] = 'm3u8';
+      else entries.push(['extension', 'm3u8']);
+    }
+  }
+  const rebuilt = entries.map(function (kv) {
+    return kv[0].toLowerCase() === 'mac' ? kv[0] + '=' + kv[1] : kv[0] + '=' + kv[1].replace(/ /g, '%20');
+  }).join('&');
+  return rebuilt ? base + '?' + rebuilt + fragment : base + fragment;
+}
+
+function tryDecodeBase64CommandWebOs(raw) {
+  const trimmed = String(raw || '').trim();
+  if (trimmed.length < 12 || trimmed.indexOf(' ') !== -1 || trimmed.indexOf('://') !== -1) return null;
+  if (!/^[A-Za-z0-9+/=_-]+$/.test(trimmed)) return null;
+  try {
+    let norm = trimmed.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = (4 - (norm.length % 4)) % 4;
+    for (let i = 0; i < pad; i++) norm += '=';
+    const decoded = Buffer.from(norm, 'base64').toString('utf8').trim();
+    if (!decoded) return null;
+    if (decoded.charAt(0) === '{') {
+      const obj = JSON.parse(decoded);
+      const keys = ['cmd', 'url', 'stream_url', 'src', 'link', 'file'];
+      for (let j = 0; j < keys.length; j++) {
+        const val = obj && obj[keys[j]];
+        if (typeof val === 'string') {
+          const clean = val.trim();
+          if (clean && clean.toLowerCase() !== 'null') return clean;
+        }
+      }
+      return null;
+    }
+    const lower = decoded.toLowerCase();
+    const hints = ['http://', 'https://', 'rtsp://', 'rtmp://', 'udp://', 'rtp://', 'mms://'];
+    for (let k = 0; k < hints.length; k++) {
+      if (lower.indexOf(hints[k]) !== -1) return decoded;
+    }
+    if (decoded.charAt(0) === '/') return decoded;
+    return null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function buildTokenlessHeadersForTargetWebOs(portal, targetUrl) {
+  const profile = getStbProfile(portal && portal.stbModel);
+  const headers = {
+    'User-Agent': profile.userAgent,
+    'X-User-Agent': profile.xUserAgent,
+    Accept: '*/*',
+  };
+  let pHost = '';
+  let tHost = '';
+  try {
+    pHost = String(urlMod.parse((portal && (portal.endpointUrl || portal.portalUrl)) || '').hostname || '').toLowerCase().replace(/\.$/, '');
+  } catch (_e) {}
+  if (targetUrl) {
+    try {
+      tHost = String(urlMod.parse(targetUrl).hostname || '').toLowerCase().replace(/\.$/, '');
+    } catch (_e) {}
+  }
+  const isSameHost = !pHost || !tHost || pHost === tHost;
+  const rawMac = (portal && portal.macAddress) ? String(portal.macAddress) : '';
+  const cleanMac = normalizeMac(rawMac) || rawMac.trim();
+  if (isSameHost && cleanMac) {
+    headers.Cookie = 'mac=' + cleanMac.replace(/[\r\n]/g, '') + '; stb_lang=en; timezone=UTC';
+  }
+  return headers;
+}
+
+function formatDdMmYyyy(day, month, year) {
+  if (year < 2000 || year > 2150 || month < 1 || month > 12 || day < 1) return null;
+  let maxDay = 31;
+  if (month === 2) maxDay = ((year % 4 === 0 && year % 100 !== 0) || year % 400 === 0) ? 29 : 28;
+  else if (month === 4 || month === 6 || month === 9 || month === 11) maxDay = 30;
+  if (day > maxDay) return null;
+  return (day < 10 ? '0' : '') + day + '/' + (month < 10 ? '0' : '') + month + '/' + year;
+}
+
+function formatExpirationDate(raw) {
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const lower = s.toLowerCase();
+  if (lower === '0' || lower === 'null' || lower === 'none' || lower === 'unlimited' || lower === 'never' || lower === 'n/a' ||
+      lower.indexOf('0000-00-00') === 0 || lower.indexOf('1970-01-01') === 0 ||
+      lower.indexOf('00/00/0000') === 0 || lower.indexOf('00.00.0000') === 0) {
+    return null;
+  }
+  if (/^\d{9,13}$/.test(s)) {
+    const val = Number(s);
+    if (!isFinite(val) || val <= 0) return null;
+    const d = new Date(s.length <= 10 ? val * 1000 : val);
+    if (isNaN(d.getTime())) return null;
+    return formatDdMmYyyy(d.getUTCDate(), d.getUTCMonth() + 1, d.getUTCFullYear());
+  }
+  let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$/);
+  if (m) return formatDdMmYyyy(Number(m[3]), Number(m[2]), Number(m[1]));
+  m = s.match(/^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})(?:[T\s,].*)?$/);
+  if (m && ZEN_MONTHS[m[1].toLowerCase()]) return formatDdMmYyyy(Number(m[2]), ZEN_MONTHS[m[1].toLowerCase()], Number(m[3]));
+  m = s.match(/^(\d{1,2})\s+([A-Za-z]{3,9}),?\s+(\d{4})(?:[T\s,].*)?$/);
+  if (m && ZEN_MONTHS[m[2].toLowerCase()]) return formatDdMmYyyy(Number(m[1]), ZEN_MONTHS[m[2].toLowerCase()], Number(m[3]));
+  m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?:[T\s].*)?$/);
+  if (m) {
+    const p1 = Number(m[1]);
+    const p2 = Number(m[2]);
+    const y = Number(m[3]);
+    return (p2 > 12 && p1 >= 1 && p1 <= 12) ? formatDdMmYyyy(p2, p1, y) : formatDdMmYyyy(p1, p2, y);
+  }
+  return null;
+}
+
+function extractExpirationFromJson(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  const keys = [
+    'expire_billing_date', 'exp_date', 'end_date', 'tariff_expired_date',
+    'expired_date', 'expiry_date', 'expiration_date', 'expire_date',
+    'account_expire', 'expiry', 'expiration', 'phone',
+  ];
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (obj[k] === null || obj[k] === undefined) continue;
+    const formatted = formatExpirationDate(obj[k]);
+    if (formatted) return formatted;
+  }
+  return null;
+}
+
+function isHostUnreachableError(err) {
+  const msg = String((err && (err.code || '') + ' ' + (err.message || '')) || err || '').toLowerCase();
+  return msg.indexOf('enotfound') !== -1 ||
+    msg.indexOf('eai_again') !== -1 ||
+    msg.indexOf('econnrefused') !== -1 ||
+    msg.indexOf('ehostunreach') !== -1 ||
+    msg.indexOf('enetunreach') !== -1 ||
+    msg.indexOf('failed to connect') !== -1 ||
+    msg.indexOf('connect timed out') !== -1;
+}
+
+function isDeviceProfileRejectedBody(body) {
+  const lower = String(body || '').trim().toLowerCase();
+  if (!lower) return false;
+  if (lower.indexOf('wrong device') !== -1 || lower.indexOf('unsupported stb') !== -1 ||
+      lower.indexOf('unsupported device') !== -1 || lower.indexOf('stb not supported') !== -1 ||
+      lower.indexOf('device not supported') !== -1 || lower.indexOf('incorrect stb') !== -1 ||
+      lower.indexOf('invalid stb_type') !== -1 || lower.indexOf('wrong stb_type') !== -1 ||
+      lower.indexOf('stb_type not allowed') !== -1 || lower.indexOf('stb_type mismatch') !== -1) {
+    return true;
+  }
+  if (lower.indexOf('stb_type') === -1) return false;
+  try {
+    const root = JSON.parse(body);
+    const js = root && root.js;
+    const hasErr = Boolean((root && typeof root.error === 'string' && root.error.trim()) ||
+      (js && typeof js === 'object' && typeof js.error === 'string' && js.error.trim()));
+    const jsRej = js === null || js === undefined || js === false || (typeof js === 'string' && !js.trim());
+    return hasErr || jsRej;
+  } catch (e) {
+    return true;
+  }
+}
+
+function isEligibleHttpsFallback(parsed) {
+  if (!parsed || parsed.protocol !== 'https:') return false;
+  if (parsed.port && String(parsed.port) !== '443') return false;
+  const host = String(parsed.hostname || '').toLowerCase();
+  if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') return false;
+  return true;
+}
+
+function shouldFallbackHttpsError(err) {
+  const msg = String((err && (err.code || '') + ' ' + (err.message || '')) || err || '').toLowerCase();
+  return msg.indexOf('econnrefused') !== -1 || msg.indexOf('ehostunreach') !== -1 ||
+    msg.indexOf('enetunreach') !== -1 || msg.indexOf('econnreset') !== -1 ||
+    msg.indexOf('ssl') !== -1 || msg.indexOf('tls') !== -1 ||
+    msg.indexOf('cert') !== -1 || msg.indexOf('wrong version') !== -1 ||
+    msg.indexOf('handshake') !== -1 || msg.indexOf('etimedout') !== -1 ||
+    msg.indexOf('timed out') !== -1;
+}
+
+function isHostHttpsDowngraded(host) {
+  const key = String(host || '').toLowerCase();
+  const exp = zenDowngradedHosts[key];
+  if (!exp) return false;
+  if (Date.now() >= exp) {
+    delete zenDowngradedHosts[key];
+    zenDowngradedCount = Math.max(0, zenDowngradedCount - 1);
+    return false;
+  }
+  return true;
+}
+
+function markHostHttpsDowngraded(host) {
+  const key = String(host || '').toLowerCase();
+  if (!key) return;
+  if (!zenDowngradedHosts[key]) {
+    if (zenDowngradedCount >= ZEN_HTTPS_FALLBACK_MAX) {
+      const keys = Object.keys(zenDowngradedHosts);
+      for (let i = 0; i < keys.length; i++) delete zenDowngradedHosts[keys[i]];
+      zenDowngradedCount = 0;
+    }
+    zenDowngradedCount++;
+  }
+  zenDowngradedHosts[key] = Date.now() + ZEN_HTTPS_FALLBACK_TTL_MS;
+}
+
+function clearHostHttpsDowngraded(host) {
+  const key = String(host || '').toLowerCase();
+  if (zenDowngradedHosts[key]) {
+    delete zenDowngradedHosts[key];
+    zenDowngradedCount = Math.max(0, zenDowngradedCount - 1);
+  }
+}
+
+function rewriteHttpsToHttpUrl(rawUrl) {
+  const p = urlMod.parse(rawUrl);
+  if (p.protocol !== 'https:') return null;
+  if (p.port && String(p.port) !== '443') return null;
+  return 'http://' + p.hostname + (p.path || '/');
+}
+
+function singleRawRequest(targetUrl, headers, timeoutMs) {
   return new Promise(function (resolve, reject) {
     const parsed = urlMod.parse(targetUrl);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -1267,19 +1629,7 @@ function rawRequest(targetUrl, headers, timeoutMs, maxRedirects) {
         rejectUnauthorized: false,
       },
       function (res) {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && left > 0) {
-          res.resume();
-          const nextUrl = urlMod.resolve(targetUrl, res.headers.location);
-          const nextParsed = urlMod.parse(nextUrl);
-          const nextHeaders = Object.assign({}, headers);
-          if (!sameRootDomain(parsed.hostname, nextParsed.hostname)) {
-            delete nextHeaders.Cookie;
-            delete nextHeaders.Authorization;
-            delete nextHeaders.Referer;
-          }
-          return rawRequest(nextUrl, nextHeaders, timeoutMs, left - 1).then(resolve, reject);
-        }
-        resolve({ res: res, finalUrl: targetUrl });
+        resolve({ res: res, parsed: parsed, finalUrl: targetUrl });
       }
     );
     req.on('timeout', function () {
@@ -1288,6 +1638,70 @@ function rawRequest(targetUrl, headers, timeoutMs, maxRedirects) {
     req.on('error', reject);
     req.end();
   });
+}
+
+function rawRequest(targetUrl, headers, timeoutMs, maxRedirects) {
+  const left = maxRedirects == null ? 5 : maxRedirects;
+  const parsedOrig = urlMod.parse(targetUrl);
+  const canFallback = isEligibleHttpsFallback(parsedOrig);
+  const curHost = String(parsedOrig.hostname || '').toLowerCase();
+  let usingDowngraded = false;
+  let fetchUrl = targetUrl;
+
+  if (canFallback && isHostHttpsDowngraded(curHost)) {
+    const downgradedUrl = rewriteHttpsToHttpUrl(targetUrl);
+    if (downgradedUrl) {
+      fetchUrl = downgradedUrl;
+      usingDowngraded = true;
+    }
+  }
+
+  const firstTimeout = (canFallback && !usingDowngraded)
+    ? Math.min(timeoutMs || REQUEST_TIMEOUT_MS, 3500)
+    : (timeoutMs || REQUEST_TIMEOUT_MS);
+
+  return singleRawRequest(fetchUrl, headers, firstTimeout)
+    .catch(function (err) {
+      if (usingDowngraded) {
+        clearHostHttpsDowngraded(curHost);
+        return singleRawRequest(targetUrl, headers, timeoutMs || REQUEST_TIMEOUT_MS).catch(function () {
+          throw err;
+        });
+      }
+      if (canFallback && shouldFallbackHttpsError(err)) {
+        const httpUrl = rewriteHttpsToHttpUrl(targetUrl);
+        if (!httpUrl) throw err;
+        return singleRawRequest(httpUrl, headers, Math.min(timeoutMs || REQUEST_TIMEOUT_MS, 5000))
+          .then(function (okOut) {
+            markHostHttpsDowngraded(curHost);
+            return okOut;
+          })
+          .catch(function (httpErr) {
+            if (!shouldFallbackHttpsError(httpErr)) {
+              markHostHttpsDowngraded(curHost);
+              throw httpErr;
+            }
+            throw err;
+          });
+      }
+      throw err;
+    })
+    .then(function (out) {
+      const res = out.res;
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && left > 0) {
+        res.resume();
+        const nextUrl = urlMod.resolve(out.finalUrl, res.headers.location);
+        const nextParsed = urlMod.parse(nextUrl);
+        const nextHeaders = Object.assign({}, headers);
+        if (!sameRootDomain(out.parsed.hostname, nextParsed.hostname)) {
+          delete nextHeaders.Cookie;
+          delete nextHeaders.Authorization;
+          delete nextHeaders.Referer;
+        }
+        return rawRequest(nextUrl, nextHeaders, timeoutMs, left - 1);
+      }
+      return { res: res, finalUrl: out.finalUrl };
+    });
 }
 
 function decompressBody(buf, contentEncoding) {
@@ -1313,7 +1727,9 @@ function decompressBody(buf, contentEncoding) {
 }
 
 function fetchText(targetUrl, headers, timeoutMs) {
-  return rawRequest(targetUrl, headers, timeoutMs || REQUEST_TIMEOUT_MS, 5).then(function (out) {
+  return paceHostRequest(targetUrl).then(function () {
+    return rawRequest(targetUrl, headers, timeoutMs || REQUEST_TIMEOUT_MS, 5);
+  }).then(function (out) {
     return new Promise(function (resolve, reject) {
       const chunks = [];
       out.res.on('data', function (c) { chunks.push(c); });
@@ -1322,6 +1738,7 @@ function fetchText(targetUrl, headers, timeoutMs) {
         decompressBody(rawBuf, out.res.headers && out.res.headers['content-encoding']).then(function (decoded) {
           resolve({
             status: out.res.statusCode,
+            headers: out.res.headers || {},
             finalUrl: out.finalUrl,
             text: decoded.toString('utf8'),
           });
@@ -1334,7 +1751,15 @@ function fetchText(targetUrl, headers, timeoutMs) {
 
 function fetchJson(targetUrl, headers) {
   return fetchText(targetUrl, headers, REQUEST_TIMEOUT_MS).then(function (r) {
-    if (r.status < 200 || r.status >= 300) throw new Error('Portal returned HTTP ' + r.status);
+    if (r.status < 200 || r.status >= 300) {
+      if (r.status === 429) {
+        recordHostRateLimited(targetUrl, parseRetryAfterMs(r.headers && r.headers['retry-after']));
+      }
+      if (r.status >= 400 && isDeviceProfileRejectedBody(r.text)) {
+        throw new Error('Portal rejected STB profile (HTTP ' + r.status + ')');
+      }
+      throw new Error('Portal returned HTTP ' + r.status);
+    }
     return JSON.parse(r.text.trim());
   });
 }
@@ -1436,12 +1861,23 @@ function authenticatePortal(portal) {
             const hasData = Boolean(profJs.id || profJs.mac || profJs.watchdog_timeout || profJs.status === 0 || profJs.status === '0' || profJs.status === 1 || profJs.status === '1');
             const detected = (hasData && !profJs.msg && detectHintedModel(profJs)) || profile.model;
             cand.stbModel = detected;
-            const resObj = { portal: cand, endpointUrl: endpoint, token: token, stbModel: detected, watchdogTimeoutSec: watchdogTimeoutSec };
-            if (hasData && !profJs.msg) {
-              return resObj;
-            }
-            if (!fallbackResult) fallbackResult = resObj;
-            return step();
+            cand.expirationDate = extractExpirationFromJson(profJs) || portal.expirationDate || null;
+
+            const finalizeExp = cand.expirationDate
+              ? Promise.resolve(cand.expirationDate)
+              : fetchJson(endpoint + '?type=account_info&action=get_main_info&JsHttpRequest=1-xml', buildPortalHeaders(cand, token))
+                  .then(function (acct) { return extractExpirationFromJson(acct && acct.js); })
+                  .catch(function () { return null; });
+
+            return finalizeExp.then(function (exp) {
+              if (exp) cand.expirationDate = exp;
+              const resObj = { portal: cand, endpointUrl: endpoint, token: token, stbModel: detected, watchdogTimeoutSec: watchdogTimeoutSec };
+              if (hasData && !profJs.msg) {
+                return resObj;
+              }
+              if (!fallbackResult) fallbackResult = resObj;
+              return step();
+            });
           })
           .catch(function () {
             if (!fallbackResult) {
@@ -1452,6 +1888,9 @@ function authenticatePortal(portal) {
       })
       .catch(function (err) {
         lastError = err || lastError;
+        if (isHostUnreachableError(lastError)) {
+          return Promise.reject(lastError);
+        }
         if (!endpointResponded && /ENOTFOUND|ECONNREFUSED|timed out|HTTP 404|HTTP 405|Unexpected token/i.test(String(lastError.message || lastError))) {
           profIdx = profiles.length;
         }
@@ -1487,19 +1926,29 @@ function isValidM3u8(text) {
   return /^#EXTM3U/i.test(cleaned) || /#EXT-X-TARGETDURATION|#EXT-X-STREAM-INF|#EXTINF:/i.test(cleaned);
 }
 
-function createStreamLink(portal, mediaType, cmd, seriesNumber, streamId, preferM3u8) {
-  function attempt(p) {
+function createStreamLink(portal, mediaType, cmd, seriesNumber, streamId, preferM3u8, tokenlessMode) {
+  const rawCmd = String(cmd || '').trim();
+  const decodedTokenless = tokenlessMode ? (tryDecodeBase64CommandWebOs(rawCmd) || rawCmd) : rawCmd;
+  const directStripped = cleanCmd(decodedTokenless);
+  if (tokenlessMode && directStripped && isPlayPhpEndpoint(directStripped) && /^https?:\/\//i.test(directStripped)) {
+    return Promise.resolve({
+      url: toTokenlessPlayUrl(directStripped, mediaType, Boolean(preferM3u8)),
+      portal: portal,
+    });
+  }
+
+  function attempt(p, forcedStorage, includeChId) {
     const qp = [
       'type=' + encodeURIComponent(mediaType === 'vod' ? 'vod' : 'itv'),
       'action=create_link',
-      'cmd=' + encodeURIComponent(cmd),
+      'cmd=' + encodeURIComponent(rawCmd),
       'series=' + encodeURIComponent(String(seriesNumber || 0)),
-      'forced_storage=undefined',
+      'forced_storage=' + encodeURIComponent(forcedStorage || 'undefined'),
       'disable_ad=0',
       'download=0',
       'JsHttpRequest=1-xml',
     ];
-    if (streamId && mediaType === 'itv') qp.push('ch_id=' + encodeURIComponent(streamId));
+    if (includeChId && streamId && mediaType === 'itv') qp.push('ch_id=' + encodeURIComponent(streamId));
 
     return fetchJson(p.endpointUrl + '?' + qp.join('&'), buildPortalHeaders(p, p.lastToken)).then(function (parsed) {
       const js = parsed && parsed.js;
@@ -1512,6 +1961,7 @@ function createStreamLink(portal, mediaType, cmd, seriesNumber, streamId, prefer
         cleaned += (cleaned.indexOf('?') >= 0 ? '&' : '?') + 'play_token=' + encodeURIComponent(playToken);
       }
       if (mediaType === 'itv') cleaned = repairPlayUrl(cleaned, p.macAddress, streamId || '', Boolean(preferM3u8));
+      if (tokenlessMode) cleaned = toTokenlessPlayUrl(cleaned, mediaType, Boolean(preferM3u8));
       return { url: cleaned, portal: p };
     });
   }
@@ -1521,18 +1971,20 @@ function createStreamLink(portal, mediaType, cmd, seriesNumber, streamId, prefer
     : authenticatePortal(portal);
 
   return ready.then(function (auth) {
-    return attempt(auth.portal).catch(function (firstErr) {
-      return authenticatePortal(auth.portal).then(function (refreshed) {
-        return attempt(refreshed.portal);
-      }).catch(function () {
-        const stripped = cleanCmd(cmd);
-        if (/^https?:\/\//i.test(stripped) && stripped.indexOf('localhost/ch/') === -1) {
-          const fallbackUrl = mediaType === 'itv'
-            ? repairPlayUrl(stripped, auth.portal.macAddress, streamId || '', Boolean(preferM3u8))
-            : stripped;
-          return { url: fallbackUrl, portal: auth.portal };
-        }
-        throw firstErr;
+    return attempt(auth.portal, 'undefined', true).catch(function (firstErr) {
+      return attempt(auth.portal, '0', false).catch(function () {
+        return authenticatePortal(auth.portal).then(function (refreshed) {
+          return attempt(refreshed.portal, 'undefined', true);
+        }).catch(function () {
+          if (/^https?:\/\//i.test(directStripped) && directStripped.indexOf('localhost/ch/') === -1) {
+            let fallbackUrl = mediaType === 'itv'
+              ? repairPlayUrl(directStripped, auth.portal.macAddress, streamId || '', Boolean(preferM3u8))
+              : directStripped;
+            if (tokenlessMode) fallbackUrl = toTokenlessPlayUrl(fallbackUrl, mediaType, Boolean(preferM3u8));
+            return { url: fallbackUrl, portal: auth.portal };
+          }
+          throw firstErr;
+        });
       });
     });
   });
@@ -1659,10 +2111,43 @@ function probeStreamKind(targetUrl, headers, maxTimeoutMs) {
   });
 }
 
-function resolveBestStream(rawUrl, portal, mediaType, hlsMode) {
+function resolveBestStream(rawUrl, portal, mediaType, hlsMode, tokenlessMode) {
   const lower = rawUrl.split('?')[0].toLowerCase();
   if (mediaType !== 'itv' && /\.(mp4|mkv|avi|mov|webm)$/i.test(lower)) {
-    return Promise.resolve({ url: rawUrl, streamKind: 'file', strategy: 'direct-vod' });
+    return Promise.resolve({ url: rawUrl, streamKind: 'file', strategy: tokenlessMode ? 'tokenless-vod' : 'direct-vod' });
+  }
+  if (tokenlessMode) {
+    const cleanUrl = toTokenlessPlayUrl(rawUrl, mediaType, Boolean(hlsMode));
+    const probes = [cleanUrl];
+    if (hlsMode && mediaType === 'itv') {
+      const tsUrl = revertToTsIfLivePlay(cleanUrl);
+      if (tsUrl !== cleanUrl) probes.push(tsUrl);
+    }
+    let pIdx = 0;
+    function nextTokenless() {
+      if (pIdx >= probes.length) {
+        const looksHls = /\.m3u8?(\?|$)/i.test(cleanUrl) || /[?&]extension=m3u8(?:&|$)/i.test(cleanUrl);
+        return Promise.resolve({
+          url: cleanUrl,
+          streamKind: looksHls ? 'hls' : mediaType === 'itv' ? 'mpegts' : 'file',
+          strategy: 'tokenless',
+        });
+      }
+      const cand = probes[pIdx++];
+      const tlHdrs = buildTokenlessHeadersForTargetWebOs(portal, cand);
+      return probeStreamKind(cand, tlHdrs, 5500).then(function (r) {
+        if (r && r.kind === 'hls') {
+          return { url: toTokenlessPlayUrl(r.finalUrl, mediaType, Boolean(hlsMode)), streamKind: 'hls', strategy: 'tokenless-hls' };
+        }
+        if (r && r.kind === 'mpegts') {
+          return { url: r.finalUrl, streamKind: 'mpegts', strategy: 'tokenless-mpegts' };
+        }
+        return nextTokenless();
+      }, function () {
+        return nextTokenless();
+      });
+    }
+    return nextTokenless();
   }
   if (!hlsMode || mediaType !== 'itv') {
     const isHls = /\.m3u8?(\?|$)/i.test(rawUrl);
@@ -1727,6 +2212,9 @@ function rewriteM3u8(text, baseUrl, subPrefix, segPrefix) {
 }
 
 function refreshSessionLink(session) {
+  if (session.tokenlessMode) {
+    return Promise.resolve(false);
+  }
   if (session.refreshPromise) {
     return session.refreshPromise;
   }
@@ -1910,17 +2398,19 @@ function startProxyServer(onReady) {
         if (!b || !b.portal || !b.cmd) throw new Error('Missing portal or stream command');
         const mediaType = b.mediaType === 'vod' ? 'vod' : 'itv';
         const hlsMode = Boolean(b.hlsMode);
-        const stalkerhek = Boolean(b.stalkerhekEnabled);
-        const cachedHint = b.cachedUpstreamUrl ? String(b.cachedUpstreamUrl).trim() : '';
+        const tokenlessMode = Boolean(b.tokenlessMode);
+        const stalkerhek = tokenlessMode ? false : Boolean(b.stalkerhekEnabled);
+        const cachedHint = tokenlessMode ? '' : (b.cachedUpstreamUrl ? String(b.cachedUpstreamUrl).trim() : '');
         const canUseCached =
+          !tokenlessMode &&
           (stalkerhek || hlsMode) &&
           /^https?:\/\//i.test(cachedHint) &&
           !/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::|\/|$)/i.test(cachedHint);
         const linkPromise = canUseCached
           ? Promise.resolve({ url: cachedHint, portal: b.portal })
-          : createStreamLink(b.portal, mediaType, b.cmd, b.seriesNumber, b.streamId, hlsMode);
+          : createStreamLink(b.portal, mediaType, b.cmd, b.seriesNumber, b.streamId, hlsMode, tokenlessMode);
         return linkPromise.then(function (linkRes) {
-          if (!stalkerhek && !hlsMode) {
+          if (!tokenlessMode && !stalkerhek && !hlsMode) {
             const isHls = /\.m3u8?(\?|$)/i.test(linkRes.url);
             return sendJson(res, 200, {
               playUrl: linkRes.url,
@@ -1932,10 +2422,10 @@ function startProxyServer(onReady) {
               portalToken: linkRes.portal.lastToken,
             });
           }
-          return resolveBestStream(linkRes.url, linkRes.portal, mediaType, hlsMode).then(function (best) {
-            if (canUseCached && mediaType === 'itv' && best.strategy === 'fallback-mpegts') {
-              return createStreamLink(b.portal, mediaType, b.cmd, b.seriesNumber, b.streamId, hlsMode).then(function (freshLink) {
-                return resolveBestStream(freshLink.url, freshLink.portal, mediaType, hlsMode).then(function (freshBest) {
+          return resolveBestStream(linkRes.url, linkRes.portal, mediaType, hlsMode, tokenlessMode).then(function (best) {
+            if (!tokenlessMode && canUseCached && mediaType === 'itv' && best.strategy === 'fallback-mpegts') {
+              return createStreamLink(b.portal, mediaType, b.cmd, b.seriesNumber, b.streamId, hlsMode, false).then(function (freshLink) {
+                return resolveBestStream(freshLink.url, freshLink.portal, mediaType, hlsMode, false).then(function (freshBest) {
                   return { linkRes: freshLink, best: freshBest };
                 });
               });
@@ -1953,6 +2443,7 @@ function startProxyServer(onReady) {
               seriesNumber: b.seriesNumber,
               streamId: b.streamId,
               hlsMode: hlsMode,
+              tokenlessMode: tokenlessMode,
               upstreamUrl: best.url,
               streamKind: best.streamKind,
               lastActivityAt: Date.now(),
@@ -2006,6 +2497,12 @@ function startProxyServer(onReady) {
     }
 
     function buildTargetMediaHeaders(session, targetUrl, rangeHeader) {
+      if (session.tokenlessMode) {
+        const tlHdrs = buildTokenlessHeadersForTargetWebOs(session.portal, targetUrl);
+        tlHdrs['Accept-Encoding'] = 'identity';
+        if (rangeHeader) tlHdrs.Range = rangeHeader;
+        return tlHdrs;
+      }
       let samePortalHost = true;
       try {
         const portalHost = urlMod.parse(session.portal.endpointUrl || session.portal.portalUrl || '').hostname;
@@ -2130,9 +2627,21 @@ function startProxyServer(onReady) {
       return readJsonBody(req).then(function (b) {
         const directUrl = b && b.directUrl ? String(b.directUrl).trim() : '';
         const isDirect = Boolean(directUrl && /^https?:\/\//i.test(directUrl));
+        const tokenlessMode = Boolean(b && b.tokenlessMode);
+        const rawVodCmd = b && b.cmd ? String(b.cmd) : '';
+        const decodedVodCmd = tokenlessMode ? (tryDecodeBase64CommandWebOs(rawVodCmd) || rawVodCmd) : rawVodCmd;
+        const rawCmdClean = cleanCmd(decodedVodCmd);
+        const isDirectTokenlessPlayPhp = Boolean(
+          tokenlessMode &&
+            !isDirect &&
+            rawCmdClean &&
+            isPlayPhpEndpoint(rawCmdClean) &&
+            /^https?:\/\//i.test(rawCmdClean)
+        );
         const cachedHint = b && b.cachedUpstreamUrl ? String(b.cachedUpstreamUrl).trim() : '';
         const canUseCached =
           !isDirect &&
+          !tokenlessMode &&
           !(b && b.forceFresh) &&
           /^https?:\/\//i.test(cachedHint) &&
           !/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::|\/|$)/i.test(cachedHint);
@@ -2142,30 +2651,48 @@ function startProxyServer(onReady) {
         const portalObj = b.portal || { id: 'direct', name: 'Direct', portalUrl: '', macAddress: '00:1A:79:00:00:00' };
         const resolver = isDirect
           ? Promise.resolve({
-              url: repairPlayUrl(directUrl, portalObj.macAddress || '', b.streamId || '', false),
+              url: (function () {
+                const u = repairPlayUrl(directUrl, portalObj.macAddress || '', b.streamId || '', false);
+                return tokenlessMode ? toTokenlessPlayUrl(u, mediaType, false) : u;
+              })(),
               streamKind: /\.m3u8?(\?|$)/i.test(directUrl) ? 'hls' : 'file',
               subtitleUrl: null,
               portal: portalObj,
             })
-          : canUseCached
+          : isDirectTokenlessPlayPhp
             ? Promise.resolve({
-                url: repairPlayUrl(cachedHint, portalObj.macAddress || '', b.streamId || '', false),
-                streamKind: /\.m3u8?(\?|$)/i.test(cachedHint) ? 'hls' : 'file',
+                url: toTokenlessPlayUrl(
+                  repairPlayUrl(rawCmdClean, portalObj.macAddress || '', b.streamId || '', false),
+                  mediaType,
+                  false
+                ),
+                streamKind: /\.m3u8?(\?|$)/i.test(rawCmdClean) ? 'hls' : 'file',
                 subtitleUrl: null,
                 portal: portalObj,
               })
-            : resolveVodPlaybackUrlWebOs({
-              portal: portalObj,
-              mediaType: mediaType,
-              cmd: b.cmd || '',
-              movieId: b.movieId || '',
-              seriesNumber: b.seriesNumber || 0,
-              streamId: b.streamId || '',
-              containerExtension: b.containerExtension ? String(b.containerExtension) : '',
-              categoryId: b.categoryId || '',
-              forceNewHandshake: Boolean(b.forceFresh),
-            });
+            : canUseCached
+              ? Promise.resolve({
+                  url: repairPlayUrl(cachedHint, portalObj.macAddress || '', b.streamId || '', false),
+                  streamKind: /\.m3u8?(\?|$)/i.test(cachedHint) ? 'hls' : 'file',
+                  subtitleUrl: null,
+                  portal: portalObj,
+                })
+              : resolveVodPlaybackUrlWebOs({
+                portal: portalObj,
+                mediaType: mediaType,
+                cmd: b.cmd || '',
+                movieId: b.movieId || '',
+                seriesNumber: b.seriesNumber || 0,
+                streamId: b.streamId || '',
+                containerExtension: b.containerExtension ? String(b.containerExtension) : '',
+                categoryId: b.categoryId || '',
+                forceNewHandshake: Boolean(b.forceFresh),
+              });
         return resolver.then(function (resolved) {
+          if (tokenlessMode && resolved && resolved.url) {
+            resolved.url = toTokenlessPlayUrl(resolved.url, mediaType, false);
+            resolved.streamKind = /\.m3u8?(\?|$)/i.test(resolved.url) ? 'hls' : resolved.streamKind;
+          }
           const sid = crypto.randomBytes(12).toString('hex');
           const inferredExt = extractVodExtWebOs(resolved.url, b.containerExtension);
           const session = {
@@ -2174,6 +2701,7 @@ function startProxyServer(onReady) {
             mediaType: mediaType,
             cmd: String(b.cmd || directUrl || ''),
             directOnly: isDirect,
+            tokenlessMode: tokenlessMode,
             movieId: b.movieId ? String(b.movieId) : '',
             seriesNumber: Number(b.seriesNumber || 0),
             streamId: b.streamId ? String(b.streamId) : '',
@@ -3207,10 +3735,8 @@ const BEIN_EPG_URLS = [
   'https://raw.githubusercontent.com/epgshare01/share01/master/epg_ripper_BEIN1.xml.gz',
 ];
 const BEIN_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-let beinCachedEntries = [];
-let beinCachedFetchedAt = 0;
-let beinCachedExpiresAt = 0;
-let beinInflight = null;
+const BEIN_MIN_XMLTV_DUR_MIN = 90;
+const beinCache = { entries: [], fetchedAt: 0, expiresAt: 0, inflight: null };
 
 function beinNormDigits(s) {
   return String(s || '')
@@ -3222,7 +3748,7 @@ function beinNormDigits(s) {
 
 function beinNormTeam(raw) {
   if (!raw) return '';
-  let s = String(raw).toLowerCase();
+  let s = String(raw).replace(/\([^)]*\)/g, ' ').toLowerCase();
   if (typeof s.normalize === 'function') s = s.normalize('NFD');
   let out = '';
   for (let i = 0; i < s.length; i++) {
@@ -3246,13 +3772,19 @@ function beinNormTeam(raw) {
     else if (code >= 0x0300 && code <= 0x036f) continue;
     else out += ch;
   }
-  return out
+  let cleaned = out
     .replace(/[^a-z0-9\u0600-\u06ff\s]/gi, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/^(?:fc|cf|sc|ac|afc|sfc|as|ss|ssc|sv|vfb|vfl|rb|cd|ud|rcd|rc|sd|us|fsv|tsg|nk|fk|sk|bk)\s+/i, '')
-    .replace(/\s+(?:fc|cf|sc|ac|afc|sfc|fk|sk|bk)$/i, '')
     .trim();
+  for (let i = 0; i < 2; i++) {
+    const next = cleaned
+      .replace(/^(?:fc|cf|sc|ac|afc|sfc|as|ss|ssc|sv|vfb|vfl|rb|cd|ud|rcd|rc|sd|us|fsv|tsg|nk|fk|sk|bk|club|ca)\s+/i, '')
+      .replace(/\s+(?:fc|cf|sc|ac|afc|sfc|fk|sk|bk|club|ca|ac|sc|cf)$/i, '')
+      .trim();
+    if (next === cleaned) break;
+    cleaned = next;
+  }
+  return cleaned;
 }
 
 function beinStripAl(norm) {
@@ -3274,6 +3806,27 @@ const BEIN_ALIAS_GROUPS = [
   ['westham', ['وست هام', 'west ham', 'west ham united']],
   ['brighton', ['برايتون', 'brighton']],
   ['everton', ['إيفرتون', 'ايفرتون', 'everton']],
+  ['wolves', ['وولفرهامبتون', 'ولفرهامبتون', 'wolves', 'wolverhampton']],
+  ['fulham', ['فولهام', 'fulham']],
+  ['brentford', ['برينتفورد', 'brentford']],
+  ['crystalpalace', ['كريستال بالاس', 'crystal palace']],
+  ['nottingham', ['نوتنغهام فورست', 'نوتينغهام فورست', 'نوتنجهام فورست', 'نوتنجهام', 'نوتنغهام', 'nottingham forest', 'nottm forest', 'nottingham']],
+  ['bournemouth', ['بورنموث', 'bournemouth']],
+  ['leicester', ['ليستر سيتي', 'ليستر', 'leicester', 'leicester city']],
+  ['coventry', ['كوفنتري سيتي', 'كوفنتري', 'coventry city', 'coventry']],
+  ['hull', ['هال سيتي', 'هال', 'hull city', 'hull']],
+  ['leeds', ['ليدز يونايتد', 'ليدز', 'leeds united', 'leeds']],
+  ['ipswich', ['إيبسويتش تاون', 'ايبسويتش تاون', 'ايبسويتش', 'ipswich town', 'ipswich']],
+  ['southampton', ['ساوثهامبتون', 'southampton']],
+  ['burnley', ['بيرنلي', 'burnley']],
+  ['sunderland', ['سندرلاند', 'sunderland']],
+  ['sheffieldutd', ['شيفيلد يونايتد', 'sheffield united']],
+  ['middlesbrough', ['ميدلزبره', 'middlesbrough']],
+  ['blackburn', ['بلاكبيرن', 'بلاكبيرن روفرز', 'blackburn rovers', 'blackburn']],
+  ['birmingham', ['برمنغهام', 'برمنجهام', 'birmingham city', 'birmingham']],
+  ['norwich', ['نوريتش سيتي', 'نوريتش', 'norwich city', 'norwich']],
+  ['watford', ['واتفورد', 'watford']],
+  ['westbrom', ['وست بروميتش', 'west bromwich albion', 'west brom']],
   ['realmadrid', ['ريال مدريد', 'real madrid']],
   ['barcelona', ['برشلونة', 'برشلونه', 'برسا', 'barcelona', 'barca']],
   ['atleticomadrid', ['أتلتيكو مدريد', 'اتلتيكو مدريد', 'أتلتيكو', 'atletico madrid', 'atletico']],
@@ -3311,18 +3864,41 @@ const BEIN_ALIAS_GROUPS = [
   ['galatasaray', ['غلطة سراي', 'جالطة سراي', 'galatasaray']],
   ['fenerbahce', ['فنربخشة', 'فنربخشه', 'fenerbahce']],
   ['besiktas', ['بشكتاش', 'besiktas']],
-  ['alhilal', ['الهلال', 'al hilal', 'hilal']],
-  ['alnassr', ['النصر', 'al nassr', 'nassr']],
-  ['alittihad', ['الاتحاد', 'al ittihad', 'ittihad']],
-  ['alahly', ['الأهلي', 'الاهلي', 'al ahly', 'ahly']],
+  ['alhilal', ['الهلال', 'الهلال السعودي', 'al hilal', 'hilal']],
+  ['alnassr', ['النصر', 'النصر السعودي', 'نصر', 'al nassr', 'al-nassr', 'nassr']],
+  ['alwasl', ['الوصل', 'الوصل الاماراتي', 'وصل', 'al wasl', 'al-wasl', 'wasl']],
+  ['alittihad', ['الاتحاد', 'الاتحاد السعودي', 'اتحاد جدة', 'al ittihad', 'ittihad']],
+  ['alahly', ['الأهلي', 'الاهلي', 'الأهلي المصري', 'اهلي', 'al ahly', 'ahly']],
+  ['alahlisa', ['الأهلي السعودي', 'اهلي جدة', 'al ahli saudi']],
   ['zamalek', ['الزمالك', 'zamalek']],
   ['pyramids', ['بيراميدز', 'pyramids']],
-  ['esperance', ['الترجي', 'esperance']],
-  ['wydad', ['الوداد', 'wydad']],
-  ['raja', ['الرجاء', 'raja']],
-  ['alsadd', ['السد', 'al sadd']],
+  ['esperance', ['الترجي', 'الترجي التونسي', 'ترجي', 'esperance', 'est']],
+  ['wydad', ['الوداد', 'الوداد الرياضي', 'الوداد البيضاوي', 'وداد', 'wydad', 'wydad ac', 'wac']],
+  ['wydadtemara', ['الوداد الرياضي تمارة', 'وداد تمارة', 'wydad temara', 'widad temara']],
+  ['raja', ['الرجاء', 'الرجاء الرياضي', 'الرجاء البيضاوي', 'رجاء', 'raja', 'raja ca', 'rca']],
+  ['rsberkane', ['نهضة بركان', 'بركان', 'rs berkane', 'berkane']],
+  ['far', ['الجيش الملكي', 'as far', 'far rabat']],
+  ['tanger', ['اتحاد طنجة', 'إتحاد طنجة', 'ittihad tanger', 'ir tanger']],
+  ['hassania', ['حسنية أكادير', 'حسنية اكادير', 'hassania agadir', 'husa']],
+  ['dhj', ['الدفاع الحسني الجديدي', 'دفاع الحسني الجديدي', 'difaa el jadida', 'dhj']],
+  ['tiznit', ['اتحاد امل تيزنيت', 'إتحاد أمل تيزنيت', 'امل تيزنيت', 'amal tiznit']],
+  ['clubafricain', ['النادي الافريقي', 'النادي الإفريقي', 'club africain']],
+  ['mcalger', ['مولودية الجزائر', 'mc alger']],
+  ['crb', ['شباب بلوزداد', 'belouizdad', 'cr belouizdad']],
+  ['orlandopirates', ['أورلاندو بايرتس', 'اورلاندو بايرتس', 'orlando pirates']],
+  ['alsadd', ['السد', 'السد القطري', 'al sadd']],
   ['alduhail', ['الدحيل', 'al duhail']],
-  ['alain', ['العين', 'al ain']],
+  ['algharafa', ['الغرافة', 'al gharafa']],
+  ['alain', ['العين', 'العين الاماراتي', 'al ain']],
+  ['shababalahli', ['شباب الأهلي', 'شباب الاهلي', 'shabab al ahli']],
+  ['mamelodi', ['صن داونز', 'ماميلودي صن داونز', 'sundowns', 'mamelodi sundowns']],
+  ['alshabab', ['الشباب', 'الشباب السعودي', 'al shabab']],
+  ['alettifaq', ['الاتفاق', 'al ettifaq']],
+  ['alqadsiah', ['القادسية', 'al qadsiah']],
+  ['esteghlal', ['استقلال', 'استقلال طهران', 'esteghlal']],
+  ['alfaisaly', ['الفيصلي', 'al faisaly']],
+  ['alnahda', ['النهضة', 'al nahda']],
+  ['neftchi', ['نيفتشي', 'pfc neftchi', 'neftchi']],
 ];
 const BEIN_ALIASES = new Map();
 BEIN_ALIAS_GROUPS.forEach(function (g) {
@@ -3370,6 +3946,24 @@ function beinJaroWinkler(s1, s2) {
   return jaro + prefix * 0.1 * (1.0 - jaro);
 }
 
+const BEIN_DISTINCT_MODIFIERS = {
+  'تماره': 1, temara: 1, 'سلا': 1, sale: 1, 'طرابلس': 1, tripoli: 1,
+  youth: 1, u19: 1, u20: 1, u21: 1, u23: 1, women: 1, feminin: 1, ladies: 1, reserves: 1, castilla: 1,
+};
+
+function beinHasConflictingMod(rawA, rawB) {
+  const sA = {};
+  const sB = {};
+  for (let i = 0; i < rawA.length; i++) sA[rawA[i]] = 1;
+  for (let j = 0; j < rawB.length; j++) sB[rawB[j]] = 1;
+  const keys = Object.keys(BEIN_DISTINCT_MODIFIERS);
+  for (let k = 0; k < keys.length; k++) {
+    const mod = keys[k];
+    if (Boolean(sA[mod]) !== Boolean(sB[mod])) return true;
+  }
+  return false;
+}
+
 function beinSameTeam(a, b) {
   if (!a || !b) return false;
   const na = beinNormTeam(a);
@@ -3380,19 +3974,23 @@ function beinSameTeam(a, b) {
   if (aa && aa === ab) return true;
   const alA = BEIN_ALIASES.get(aa) || '';
   const alB = BEIN_ALIASES.get(ab) || '';
-  if (alA && alB && alA === alB) return true;
-  const tA = aa.split(/[\s\-_/]+/).filter(function (t) { return t.length >= 3 && !BEIN_IGNORED_TOKENS[t]; });
-  const tB = ab.split(/[\s\-_/]+/).filter(function (t) { return t.length >= 3 && !BEIN_IGNORED_TOKENS[t]; });
+  if (alA && alB) return alA === alB;
+  const rawA = aa.split(/[\s\-_/]+/).filter(Boolean);
+  const rawB = ab.split(/[\s\-_/]+/).filter(Boolean);
+  if (beinHasConflictingMod(rawA, rawB)) return false;
+  if (alA && alB && alA !== alB) return false;
+  const tA = rawA.filter(function (t) { return t.length >= 3 && !BEIN_IGNORED_TOKENS[t]; });
+  const tB = rawB.filter(function (t) { return t.length >= 3 && !BEIN_IGNORED_TOKENS[t]; });
   for (let i = 0; i < tA.length; i++) {
     for (let j = 0; j < tB.length; j++) {
       if (tA[i] === tB[j]) return true;
       if (tA[i].length >= 4 && tB[j].length >= 4) {
         if (tA[i].indexOf(tB[j]) >= 0 || tB[j].indexOf(tA[i]) >= 0) return true;
-        if (beinJaroWinkler(tA[i], tB[j]) >= 0.82) return true;
+        if (beinJaroWinkler(tA[i], tB[j]) >= 0.85) return true;
       }
     }
   }
-  return aa.length >= 4 && ab.length >= 4 && beinJaroWinkler(aa, ab) >= 0.82;
+  return aa.length >= 4 && ab.length >= 4 && beinJaroWinkler(aa, ab) >= 0.85;
 }
 
 function beinScoreMatch(clicked, cand) {
@@ -3400,20 +3998,14 @@ function beinScoreMatch(clicked, cand) {
   const aa = beinSameTeam(clicked.awayName, cand.awayName);
   const ha = beinSameTeam(clicked.homeName, cand.awayName);
   const ah = beinSameTeam(clicked.awayName, cand.homeName);
+  const durMin = cand.stopEpochMs > cand.startEpochMs ? (cand.stopEpochMs - cand.startEpochMs) / 60000 : 0;
+  const liveBonus = durMin >= 135 ? 60 : durMin >= 90 ? 15 : -80;
   if ((hh && aa) || (ha && ah)) {
-    let sc = 1000;
+    let sc = 1000 + liveBonus;
     if (clicked.startEpochMs > 0 && cand.startEpochMs > 0) {
-      sc -= Math.min(300, Math.floor(Math.abs(clicked.startEpochMs - cand.startEpochMs) / 60000));
+      sc -= Math.min(250, Math.floor(Math.abs(clicked.startEpochMs - cand.startEpochMs) / 60000));
     }
     return sc;
-  }
-  if (hh || aa || ha || ah) {
-    if (clicked.startEpochMs > 0 && cand.startEpochMs > 0) {
-      const dm = Math.abs(clicked.startEpochMs - cand.startEpochMs) / 60000;
-      if (dm <= 180) return 500 - Math.min(200, Math.floor(dm));
-    } else {
-      return 400;
-    }
   }
   return 0;
 }
@@ -3421,8 +4013,8 @@ function beinScoreMatch(clicked, cand) {
 function beinExtractCh(raw) {
   const n = beinNormDigits(raw).toLowerCase();
   if (n.indexOf('bein') < 0 && n.indexOf('بي ان') < 0 && n.indexOf('بي أن') < 0 && n.indexOf('بين') < 0) return 0;
-  if (/xtra|extra|اكسترا|إكسترا|news|الاخبارية|max|ماكس|afc|nba|english|french|\ben\b|\bfr\b/.test(n)) return 0;
-  const m = n.match(/(?:bein|بي\s*ا?ن|بي\s*أن|بين)[^\d]*([1-9])(?![0-9])/);
+  if (/xtra|extra|اكسترا|إكسترا|news|الاخبارية|max|ماكس|afc|nba|alkass|الكاس|fta|4k|hdr|english|french|turk|\ben\b|_en|\.en|\bfr\b|_fr|\.fr|_tr|\.tr/.test(n)) return 0;
+  const m = n.match(/(?:bein|بي\s*ا?ن|بي\s*أن|بين)(?:[_\s-]*sports)?(?:[_\s-]*(?:hd|uhd))?[_\s-]*([1-9])(?![0-9])/i);
   if (m && m[1]) return Number(m[1]);
   const iso = n.match(/(?:^|[^\d])([1-9])(?![0-9])/);
   return iso && iso[1] ? Number(iso[1]) : 0;
@@ -3493,90 +4085,141 @@ function fetchBeinRawBuf(targetUrl, timeoutMs) {
   }).catch(function () { return null; });
 }
 
-function fetchBeinScheduleWebOs(nowMs) {
-  return fetchBeinRawBuf(BEIN_YK_URL, 12000).then(function (buf) {
-    if (buf) {
-      const entries = parseYallakoraWebOs(buf.toString('utf8'), nowMs);
-      if (entries.length > 0) return entries;
-    }
-    let chain = Promise.resolve([]);
-    BEIN_EPG_URLS.forEach(function (epgUrl) {
-      chain = chain.then(function (acc) {
-        if (acc.length > 0) return acc;
-        return fetchBeinRawBuf(epgUrl, 14000).then(function (gz) {
-          if (!gz) return [];
-          try {
-            const xml = zlib.gunzipSync(gz).toString('utf8');
-            const chMap = new Map();
-            const chRe = /<channel\b[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/channel>/gi;
-            let m;
-            while ((m = chRe.exec(xml)) !== null) {
-              const id = m[1];
-              const body = m[2];
-              if (id.toLowerCase().indexOf('bein') < 0) continue;
-              const low = (id + ' ' + body).toLowerCase();
-              if (/xtra|extra|news|afc|nba|_en|\.en|english|_fr|\.fr|french|_tr|\.tr|turk/.test(low)) continue;
-              if (id.toLowerCase().indexOf('_ar') < 0 && !/[\u0600-\u06ff]/.test(body)) continue;
-              const cn = beinExtractCh(id) || beinExtractCh(cleanMatchText(body));
-              if (cn >= 1 && cn <= 9) chMap.set(id, cn);
-            }
-            const entries = [];
-            const seen = new Set();
-            const pRe = /<programme\b([^>]*)>([\s\S]*?)<\/programme>/gi;
-            while ((m = pRe.exec(xml)) !== null) {
-              const attrs = m[1];
-              const cm = attrs.match(/channel="([^"]+)"/i);
-              const chNum = cm ? chMap.get(cm[1]) : 0;
-              if (!chNum) continue;
-              const tm = m[2].match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
-              const title = cleanMatchText(tm ? tm[1] : '');
-              if (/إعادة|تسجيل|ملخص|replay|rerun|highlights/i.test(title)) continue;
-              const parts = title.split(/\s+(?:ضد|أمام|امام|vs\.?|v\.?|x)\s+|\s*×\s*/i);
-              if (parts.length < 2) continue;
-              const h = parts[0].trim();
-              const a = parts[1].trim();
-              if (h.length < 2 || a.length < 2) continue;
-              const k = chNum + ':' + h + ':' + a;
-              if (seen.has(k)) continue;
-              seen.add(k);
-              entries.push({ homeName: h, awayName: a, channelNumber: chNum, startEpochMs: nowMs, stopEpochMs: nowMs + 115 * 60000, rawTitle: title });
-            }
-            return entries;
-          } catch (_e) {
-            return [];
+function parseXmltvTsWebOs(raw) {
+  const clean = String(raw || '').trim();
+  const m = clean.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?\s*([+-]\d{2}:?\d{2})?/);
+  if (!m) return 0;
+  const sec = m[6] || '00';
+  let off = '+03:00';
+  if (m[7]) off = m[7].indexOf(':') >= 0 ? m[7] : m[7].slice(0, 3) + ':' + m[7].slice(3);
+  const ms = Date.parse(m[1] + '-' + m[2] + '-' + m[3] + 'T' + m[4] + ':' + m[5] + ':' + sec + off);
+  return isFinite(ms) ? ms : 0;
+}
+
+function fetchXmltvBeinWebOs(nowMs) {
+  const startOfDay = new Date(nowMs);
+  startOfDay.setHours(0, 0, 0, 0);
+  const dayStartMs = startOfDay.getTime();
+  const paddedStart = dayStartMs - 3 * 3600000;
+  const paddedEnd = dayStartMs + 27 * 3600000;
+  let chain = Promise.resolve([]);
+  BEIN_EPG_URLS.forEach(function (epgUrl) {
+    chain = chain.then(function (acc) {
+      if (acc.length > 0) return acc;
+      return fetchBeinRawBuf(epgUrl, 14000).then(function (gz) {
+        if (!gz) return [];
+        try {
+          const xml = zlib.gunzipSync(gz).toString('utf8');
+          const chMap = new Map();
+          const chRe = /<channel\b[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/channel>/gi;
+          let m;
+          while ((m = chRe.exec(xml)) !== null) {
+            const id = m[1];
+            const body = m[2];
+            const low = (id + ' ' + body).toLowerCase();
+            if (low.indexOf('bein') < 0) continue;
+            if (/xtra|extra|اكسترا|إكسترا|news|الاخبارية|afc|nba|max|ماكس|alkass|الكاس|fta|4k|hdr|_en|\.en|english|_fr|\.fr|french|_tr|\.tr|turk/.test(low)) continue;
+            if (id.toLowerCase().indexOf('_ar') < 0 && id.toLowerCase().indexOf('.ar') < 0 && !/[\u0600-\u06ff]/.test(body)) continue;
+            const cn = beinExtractCh(id) || beinExtractCh(cleanMatchText(body));
+            if (cn >= 1 && cn <= 9) chMap.set(id, cn);
           }
-        });
+          const entries = [];
+          const seen = {};
+          const pRe = /<programme\b([^>]*)>([\s\S]*?)<\/programme>/gi;
+          while ((m = pRe.exec(xml)) !== null) {
+            const attrs = m[1];
+            const cm = attrs.match(/channel="([^"]+)"/i);
+            const chNum = cm ? chMap.get(cm[1]) : 0;
+            if (!chNum) continue;
+            const sm = attrs.match(/start="([^"]+)"/i);
+            const em = attrs.match(/stop="([^"]+)"/i);
+            const startMs = parseXmltvTsWebOs(sm ? sm[1] : '');
+            const stopMs = parseXmltvTsWebOs(em ? em[1] : '');
+            if (!startMs || !stopMs || stopMs <= dayStartMs || startMs >= paddedEnd || stopMs <= paddedStart) continue;
+            const durMin = (stopMs - startMs) / 60000;
+            if (durMin < BEIN_MIN_XMLTV_DUR_MIN) continue;
+            const body = m[2];
+            const tm = body.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+            const stm = body.match(/<sub-title\b[^>]*>([\s\S]*?)<\/sub-title>/i);
+            const dm = body.match(/<desc\b[^>]*>([\s\S]*?)<\/desc>/i);
+            const title = cleanMatchText(tm ? tm[1] : '');
+            const sub = cleanMatchText(stm ? stm[1] : '');
+            const desc = cleanMatchText(dm ? dm[1] : '');
+            if (/إعادة|تسجيل|مسجل|ملخص|مجلة|استوديو|تقرير|replay|rerun|highlight|magazine|review|preview|mini[\s-]*match/i.test(title + ' ' + sub + ' ' + desc)) continue;
+            const cleanedTitle = title.replace(/\([^)]*\)/g, ' ').trim();
+            const parts = cleanedTitle.split(/\s+(?:ضد|أمام|امام|vs\.?|v\.?|x)\s+|\s*×\s*/i);
+            if (parts.length < 2) continue;
+            const h = parts[0].split('|')[0].trim();
+            const a = parts[1].split('|')[0].trim();
+            if (h.length < 2 || a.length < 2) continue;
+            const cand = {
+              homeName: h,
+              awayName: a,
+              channelNumber: chNum,
+              startEpochMs: startMs,
+              stopEpochMs: stopMs,
+              rawTitle: sub ? title + ' - ' + sub : title,
+            };
+            const k = chNum + ':' + h.toLowerCase() + ':' + a.toLowerCase();
+            if (typeof seen[k] === 'number') {
+              const prev = entries[seen[k]];
+              if (stopMs - startMs > prev.stopEpochMs - prev.startEpochMs) {
+                entries[seen[k]] = cand;
+              }
+              continue;
+            }
+            seen[k] = entries.length;
+            entries.push(cand);
+          }
+          return entries;
+        } catch (_e) {
+          return [];
+        }
       });
     });
-    return chain;
+  });
+  return chain;
+}
+
+function fetchBeinScheduleWebOs(nowMs) {
+  return fetchXmltvBeinWebOs(nowMs).then(function (xmlEntries) {
+    if (xmlEntries && xmlEntries.length > 0) return xmlEntries;
+    return fetchBeinRawBuf(BEIN_YK_URL, 12000).then(function (buf) {
+      if (buf) {
+        const entries = parseYallakoraWebOs(buf.toString('utf8'), nowMs);
+        if (entries.length > 0) return entries;
+      }
+      return [];
+    });
   });
 }
 
 function getBeinScheduleWebOs(forceRefresh) {
+  const st = beinCache;
   const nowMs = Date.now();
-  const expired = !beinCachedEntries.length || !beinCachedFetchedAt || (beinCachedExpiresAt > 0 && nowMs >= beinCachedExpiresAt) || (nowMs - beinCachedFetchedAt >= BEIN_CACHE_TTL_MS);
+  const expired = !st.entries.length || !st.fetchedAt || (st.expiresAt > 0 && nowMs >= st.expiresAt) || (nowMs - st.fetchedAt >= BEIN_CACHE_TTL_MS);
   if (!forceRefresh && !expired) {
-    return Promise.resolve({ entries: beinCachedEntries, fetchedAt: beinCachedFetchedAt, expiresAt: beinCachedExpiresAt });
+    return Promise.resolve({ entries: st.entries, fetchedAt: st.fetchedAt, expiresAt: st.expiresAt });
   }
-  if (!beinInflight) {
-    beinInflight = fetchBeinScheduleWebOs(nowMs).then(function (entries) {
+  if (!st.inflight) {
+    st.inflight = fetchBeinScheduleWebOs(nowMs).then(function (entries) {
       if (entries.length > 0) {
-        beinCachedEntries = entries;
-        beinCachedFetchedAt = Date.now();
-        const exp = new Date(beinCachedFetchedAt);
-        exp.setHours(3, 0, 0, 0);
-        if (exp.getTime() <= beinCachedFetchedAt) exp.setDate(exp.getDate() + 1);
-        beinCachedExpiresAt = exp.getTime();
+        st.entries = entries;
+        st.fetchedAt = Date.now();
+        const exp = new Date(st.fetchedAt);
+        exp.setHours(2, 0, 0, 0);
+        if (exp.getTime() <= st.fetchedAt) exp.setDate(exp.getDate() + 1);
+        st.expiresAt = exp.getTime();
       }
-      beinInflight = null;
-      return beinCachedEntries;
+      st.inflight = null;
+      return st.entries;
     }, function () {
-      beinInflight = null;
-      return beinCachedEntries;
+      st.inflight = null;
+      return st.entries;
     });
   }
-  return beinInflight.then(function (entries) {
-    return { entries: entries, fetchedAt: beinCachedFetchedAt, expiresAt: beinCachedExpiresAt };
+  return st.inflight.then(function (entries) {
+    return { entries: entries, fetchedAt: st.fetchedAt, expiresAt: st.expiresAt };
   });
 }
 

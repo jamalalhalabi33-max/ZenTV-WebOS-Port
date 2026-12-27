@@ -320,12 +320,14 @@ export async function resolveStream(
     streamId?: string;
     cachedUpstreamUrl?: string;
   },
-  settings: Pick<AppSettings, 'hlsModeEnabled' | 'stalkerhekEnabled'>
+  settings: Pick<AppSettings, 'hlsModeEnabled' | 'stalkerhekEnabled' | 'tokenlessPlaybackEnabled'>
 ): Promise<ResolvedStreamInfo> {
+  const tokenlessMode = Boolean(settings.tokenlessPlaybackEnabled);
   const info = await apiPost<ResolvedStreamInfo>('/api/stalker/resolve', {
     ...params,
     hlsMode: settings.hlsModeEnabled,
-    stalkerhekEnabled: settings.stalkerhekEnabled,
+    stalkerhekEnabled: tokenlessMode ? false : settings.stalkerhekEnabled,
+    tokenlessMode,
   });
 
   const base = getApiBase();
@@ -351,6 +353,7 @@ export async function resolveVodStream(params: {
   containerExtension?: string;
   categoryId?: string;
   forceFresh?: boolean;
+  tokenlessMode?: boolean;
 }): Promise<ResolvedStreamInfo> {
   const info = await apiPost<ResolvedStreamInfo>('/api/vod/resolve', params);
   const base = getApiBase();

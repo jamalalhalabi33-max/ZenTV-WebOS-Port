@@ -19,24 +19,35 @@ const BEIN_USER_AGENT =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-let cachedEntries: BeinScheduleEntry[] = [];
-let cachedFetchedAt = 0;
-let cachedExpiresAt = 0;
-let inflightRefresh: Promise<BeinScheduleEntry[]> | null = null;
+const MIN_XMLTV_MATCH_DURATION_MIN = 90;
 
-function computeNext03AmLocalMs(nowMs: number): number {
+interface SourceCacheState {
+  entries: BeinScheduleEntry[];
+  fetchedAt: number;
+  expiresAt: number;
+  inflight: Promise<BeinScheduleEntry[]> | null;
+}
+
+const scheduleCache: SourceCacheState = {
+  entries: [],
+  fetchedAt: 0,
+  expiresAt: 0,
+  inflight: null,
+};
+
+export function computeNext02AmLocalMs(nowMs: number): number {
   const d = new Date(nowMs);
-  d.setHours(3, 0, 0, 0);
+  d.setHours(2, 0, 0, 0);
   if (d.getTime() <= nowMs) {
     d.setDate(d.getDate() + 1);
   }
   return d.getTime();
 }
 
-function isCacheExpired(nowMs: number): boolean {
-  if (!cachedEntries.length || !cachedFetchedAt) return true;
-  if (cachedExpiresAt > 0 && nowMs >= cachedExpiresAt) return true;
-  return nowMs - cachedFetchedAt >= CACHE_TTL_MS;
+function isCacheExpired(state: SourceCacheState, nowMs: number): boolean {
+  if (!state.entries.length || !state.fetchedAt) return true;
+  if (state.expiresAt > 0 && nowMs >= state.expiresAt) return true;
+  return nowMs - state.fetchedAt >= CACHE_TTL_MS;
 }
 
 /**
@@ -230,19 +241,24 @@ const EXCLUDED_LANG_MARKERS = [
   '_es', 'spain', 'espanol', 'aus', 'usa', 'hk', 'my', 'sg', 'th', 'id', 'ph', 'nz',
 ];
 
-function resolveArabicBeinChannel1To9(channelId: string, displayNames: string[]): number | null {
+const EXCLUDED_CHANNEL_MARKERS = [
+  'xtra', 'extra', 'اكسترا', 'إكسترا',
+  'news', 'الاخبارية',
+  'afc',
+  'nba',
+  'max', 'ماكس',
+  'alkass', 'الكاس',
+  'fta',
+  '4k', 'hdr',
+];
+
+export function resolveArabicBeinChannel1To9(channelId: string, displayNames: string[]): number | null {
   const idLower = channelId.toLowerCase();
   const joined = displayNames.join(' ').trim();
   const combined = `${idLower} ${joined.toLowerCase()}`;
   if (!combined.includes('bein')) return null;
-  if (
-    combined.includes('xtra') ||
-    combined.includes('extra') ||
-    combined.includes('news') ||
-    combined.includes('afc') ||
-    combined.includes('nba')
-  ) {
-    return null;
+  for (const m of EXCLUDED_CHANNEL_MARKERS) {
+    if (combined.includes(m)) return null;
   }
   for (const m of EXCLUDED_LANG_MARKERS) {
     if (combined.includes(m)) return null;
@@ -309,7 +325,7 @@ function parseXmltvTimestamp(raw: string): number {
   return Number.isFinite(ms) ? ms : 0;
 }
 
-function parseXmltvBeinSchedule(xml: string, nowMs: number): BeinScheduleEntry[] {
+export function parseXmltvBeinSchedule(xml: string, nowMs: number): BeinScheduleEntry[] {
   const channelMap = new Map<string, number>();
   const chRe = /<channel\b[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/channel>/gi;
   let cm: RegExpExecArray | null;
@@ -332,7 +348,7 @@ function parseXmltvBeinSchedule(xml: string, nowMs: number): BeinScheduleEntry[]
   const paddedEnd = dayStartMs + 27 * 3600_000;
 
   const entries: BeinScheduleEntry[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   const progRe = /<programme\b([^>]*)>([\s\S]*?)<\/programme>/gi;
   let pm: RegExpExecArray | null;
   while ((pm = progRe.exec(xml)) !== null) {
@@ -348,27 +364,42 @@ function parseXmltvBeinSchedule(xml: string, nowMs: number): BeinScheduleEntry[]
       continue;
     }
 
+    // Skip short 25-45m previews, mini-matches, and highlight blocks so they never override live broadcasts
+    const durMin = (stopMs - startMs) / 60_000;
+    if (durMin < MIN_XMLTV_MATCH_DURATION_MIN) continue;
+
     const title = cleanEntities(body.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '');
     const subTitle = cleanEntities(body.match(/<sub-title\b[^>]*>([\s\S]*?)<\/sub-title>/i)?.[1] || '');
     const desc = cleanEntities(body.match(/<desc\b[^>]*>([\s\S]*?)<\/desc>/i)?.[1] || '');
     const combined = `${title} ${subTitle} ${desc}`.toLowerCase();
-    if (/إعادة|تسجيل|مسجل|ملخص|replay|rerun|highlights|magazine/.test(combined)) continue;
+    if (/إعادة|تسجيل|مسجل|ملخص|مجلة|استوديو|تقرير|replay|rerun|highlight|magazine|review|preview|mini[\s-]*match/.test(combined)) {
+      continue;
+    }
 
     const pair = extractTeamsFromTitle(title, subTitle, desc);
     if (!pair) continue;
 
-    const key = `${chNum}:${pair[0]}:${pair[1]}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-
-    entries.push({
+    const candidate: BeinScheduleEntry = {
       homeName: pair[0],
       awayName: pair[1],
       channelNumber: chNum,
       startEpochMs: startMs,
       stopEpochMs: stopMs,
       rawTitle: [title, subTitle].filter(Boolean).join(' - '),
-    });
+    };
+
+    const key = `${chNum}:${pair[0].toLowerCase()}:${pair[1].toLowerCase()}`;
+    const existingIdx = seen.get(key);
+    if (existingIdx !== undefined) {
+      const prevDur = entries[existingIdx].stopEpochMs - entries[existingIdx].startEpochMs;
+      // Keep the longest broadcast window (live match + pre-show beats shorter replay)
+      if (stopMs - startMs > prevDur) {
+        entries[existingIdx] = candidate;
+      }
+      continue;
+    }
+    seen.set(key, entries.length);
+    entries.push(candidate);
   }
   return entries;
 }
@@ -397,15 +428,7 @@ async function safeFetchBuffer(url: string, timeoutMs = 12_000): Promise<Buffer 
   }
 }
 
-async function fetchBackendBeinSchedule(nowMs: number): Promise<BeinScheduleEntry[]> {
-  // 1. Primary: Yallakora Match Center
-  const ykBuf = await safeFetchBuffer(YALLAKORA_URL, 12_000);
-  if (ykBuf) {
-    const ykEntries = parseYallakoraBeinSchedule(ykBuf.toString('utf8'), nowMs);
-    if (ykEntries.length > 0) return ykEntries;
-  }
-
-  // 2. Secondary fallback: XMLTV gzipped mirrors
+async function fetchXmltvBeinSchedule(nowMs: number): Promise<BeinScheduleEntry[]> {
   for (const url of PRIMARY_EPG_URLS) {
     const gz = await safeFetchBuffer(url, 14_000);
     if (!gz) continue;
@@ -417,8 +440,22 @@ async function fetchBackendBeinSchedule(nowMs: number): Promise<BeinScheduleEntr
       // Try next mirror
     }
   }
+  return [];
+}
 
-  // 3. Tertiary fallback: beIN official Arabic web schedule
+async function fetchBackendBeinSchedule(nowMs: number): Promise<BeinScheduleEntry[]> {
+  // 1. Primary: daily-updating XMLTV EPG API (epgshare01 + GitHub mirror fallback)
+  const xmlEntries = await fetchXmltvBeinSchedule(nowMs);
+  if (xmlEntries.length > 0) return xmlEntries;
+
+  // 2. Fallback 1: Yallakora Match Center
+  const ykBuf = await safeFetchBuffer(YALLAKORA_URL, 12_000);
+  if (ykBuf) {
+    const ykEntries = parseYallakoraBeinSchedule(ykBuf.toString('utf8'), nowMs);
+    if (ykEntries.length > 0) return ykEntries;
+  }
+
+  // 3. Fallback 2: beIN official Arabic web schedule
   for (const url of BEIN_WEB_FALLBACK_URLS) {
     const buf = await safeFetchBuffer(url, 10_000);
     if (!buf) continue;
@@ -456,27 +493,35 @@ export async function getBeinSchedule(forceRefresh = false): Promise<{
   expiresAt: number;
 }> {
   const nowMs = Date.now();
-  if (!forceRefresh && !isCacheExpired(nowMs)) {
-    return { entries: cachedEntries, fetchedAt: cachedFetchedAt, expiresAt: cachedExpiresAt };
+  if (!forceRefresh && !isCacheExpired(scheduleCache, nowMs)) {
+    return {
+      entries: scheduleCache.entries,
+      fetchedAt: scheduleCache.fetchedAt,
+      expiresAt: scheduleCache.expiresAt,
+    };
   }
 
-  if (!inflightRefresh) {
-    inflightRefresh = fetchBackendBeinSchedule(nowMs)
+  if (!scheduleCache.inflight) {
+    scheduleCache.inflight = fetchBackendBeinSchedule(nowMs)
       .then((entries) => {
         if (entries.length > 0) {
-          cachedEntries = entries;
-          cachedFetchedAt = Date.now();
-          cachedExpiresAt = computeNext03AmLocalMs(cachedFetchedAt);
+          scheduleCache.entries = entries;
+          scheduleCache.fetchedAt = Date.now();
+          scheduleCache.expiresAt = computeNext02AmLocalMs(scheduleCache.fetchedAt);
         }
-        return cachedEntries;
+        return scheduleCache.entries;
       })
       .finally(() => {
-        inflightRefresh = null;
+        scheduleCache.inflight = null;
       });
   }
 
-  const entries = await inflightRefresh;
-  return { entries, fetchedAt: cachedFetchedAt, expiresAt: cachedExpiresAt };
+  const entries = await scheduleCache.inflight;
+  return {
+    entries,
+    fetchedAt: scheduleCache.fetchedAt,
+    expiresAt: scheduleCache.expiresAt,
+  };
 }
 
 export async function annotateMatchesWithBeinSchedule(

@@ -69,6 +69,24 @@ import {
   formatVodTime,
   VOD_PLAYER_CONFIG,
 } from './vodConfig';
+import {
+  createHttpsToHttpCache,
+  decodeCustomStreamUrl,
+  encodeCustomStreamUrl,
+  extractAjaxLoaderFromJs,
+  extractExpirationFromJson,
+  formatExpirationDate,
+  formatPortalOptionsSubtitle,
+  isDeviceProfileRejectedBody,
+  isEligibleForHttpsFallback,
+  isHostUnreachableError,
+  isPlayableStreamUrl,
+  isPlayPhpEndpoint,
+  parseRetryAfterMs,
+  rewriteHttpsToHttp,
+  shouldFallbackHttpsToHttp,
+  toTokenlessPlayUrl,
+} from './stalkerCompat';
 
 describe('favoritePalette (1:1 ZenTV FavoriteCategoryPalette)', () => {
   it('exposes exactly 16 named presets plus default', () => {
@@ -627,5 +645,538 @@ describe('favoritesCache (canonical cache keys & artwork URL parity)', () => {
   });
 });
 
+describe('stalkerCompat (1:1 Android ZenTV sync helpers)', () => {
+  it('strips play_token/token and upgrades live extension to m3u8 when preferred', () => {
+    const liveTs =
+      'http://portal.example.com:8080/play/live.php?mac=00:1A:79:11:22:33&stream=12345&extension=ts&play_token=SECRET';
+    assert.equal(isPlayPhpEndpoint(liveTs), true);
+    assert.equal(
+      toTokenlessPlayUrl(liveTs, 'itv', true),
+      'http://portal.example.com:8080/play/live.php?mac=00:1A:79:11:22:33&stream=12345&extension=m3u8'
+    );
+    assert.equal(
+      toTokenlessPlayUrl(liveTs, 'itv', false),
+      'http://portal.example.com:8080/play/live.php?mac=00:1A:79:11:22:33&stream=12345&extension=ts'
+    );
 
+    const liveNoExt =
+      'http://portal.example.com/play/live.php?mac=00:1A:79:11:22:33&stream=99&token=ABC';
+    assert.equal(
+      toTokenlessPlayUrl(liveNoExt, 'itv', true),
+      'http://portal.example.com/play/live.php?mac=00:1A:79:11:22:33&stream=99&extension=m3u8'
+    );
+
+    const movieUrl =
+      'http://portal.example.com/play/movie.php?mac=00:1A:79:11:22:33&stream=777.mkv&play_token=XYZ&type=movie';
+    assert.equal(
+      toTokenlessPlayUrl(movieUrl, 'vod', true),
+      'http://portal.example.com/play/movie.php?mac=00:1A:79:11:22:33&stream=777.mkv&type=movie'
+    );
+
+    const nonPlayPhp = 'http://cdn.example.com/live/123.m3u8?token=KEEP_ME';
+    assert.equal(isPlayPhpEndpoint(nonPlayPhp), false);
+    assert.equal(toTokenlessPlayUrl(nonPlayPhp, 'itv', true), nonPlayPhp);
+  });
+
+  it('formats expiration dates across unix, ISO, month names, and DMY/MDY while rejecting invalid sentinels', () => {
+    assert.equal(formatExpirationDate(1735689600), '01/01/2025');
+    assert.equal(formatExpirationDate(1735689600000), '01/01/2025');
+    assert.equal(formatExpirationDate('2026-08-19 23:59:59'), '19/08/2026');
+    assert.equal(formatExpirationDate('August 19, 2026'), '19/08/2026');
+    assert.equal(formatExpirationDate('19 Aug 2026'), '19/08/2026');
+    assert.equal(formatExpirationDate('19/08/2026'), '19/08/2026');
+    assert.equal(formatExpirationDate('08/19/2026'), '19/08/2026');
+
+    for (const invalid of ['0', '', null, undefined, 'unlimited', 'never', '0000-00-00 00:00:00', '1970-01-01']) {
+      assert.equal(formatExpirationDate(invalid), null);
+    }
+
+    assert.equal(
+      extractExpirationFromJson({ phone: '2027-03-14', other: 'x' }),
+      '14/03/2027'
+    );
+    assert.equal(
+      formatPortalOptionsSubtitle({
+        portalUrl: 'http://main.example.com:8080/c/',
+        endpointUrl: 'http://main.example.com:8080/portal.php',
+        macAddress: '00:1A:79:AA:BB:CC',
+        expirationDate: '2027-03-14',
+      }),
+      'main.example.com\u00A0• 00:1A:79:AA:BB:CC\u00A0• 14/03/2027'
+    );
+  });
+
+  it('validates and round-trips custom stream URLs', () => {
+    assert.equal(isPlayableStreamUrl('https://cdn.example.com/live/1.m3u8'), true);
+    assert.equal(isPlayableStreamUrl('ffmpeg http://cdn.example.com/live/1.ts'), true);
+    assert.equal(isPlayableStreamUrl('rtsp://cam.example.com/stream'), true);
+    assert.equal(isPlayableStreamUrl('not-a-url'), false);
+    assert.equal(isPlayableStreamUrl(''), false);
+
+    const encoded = encodeCustomStreamUrl('  https://cdn.example.com/live/1.m3u8  ');
+    assert.equal(decodeCustomStreamUrl(encoded), 'https://cdn.example.com/live/1.m3u8');
+    assert.equal(decodeCustomStreamUrl('https://plain.example.com/1.ts'), null);
+  });
+
+  it('parses Retry-After seconds clamped safely and handles HTTPS->HTTP downgrade eligibility & cache TTL', () => {
+    assert.equal(parseRetryAfterMs('2'), 2000);
+    assert.equal(parseRetryAfterMs('0.2'), 500);
+    assert.equal(parseRetryAfterMs('10'), 4000);
+    assert.equal(parseRetryAfterMs('Wed, 21 Oct 2015 07:28:00 GMT'), 0);
+    assert.equal(parseRetryAfterMs(''), 0);
+
+    assert.equal(isEligibleForHttpsFallback('https://portal.example.com/c/'), true);
+    assert.equal(isEligibleForHttpsFallback('https://portal.example.com:443/c/'), true);
+    assert.equal(isEligibleForHttpsFallback('https://portal.example.com:8443/c/'), false);
+    assert.equal(isEligibleForHttpsFallback('https://127.0.0.1/c/'), false);
+    assert.equal(isEligibleForHttpsFallback('http://portal.example.com/c/'), false);
+    assert.equal(rewriteHttpsToHttp('https://portal.example.com:443/portal.php?a=1'), 'http://portal.example.com/portal.php?a=1');
+    assert.equal(rewriteHttpsToHttp('https://portal.example.com:8443/portal.php'), null);
+
+    assert.equal(shouldFallbackHttpsToHttp({ code: 'ECONNREFUSED' }), true);
+    assert.equal(shouldFallbackHttpsToHttp(new Error('wrong version number')), true);
+    assert.equal(shouldFallbackHttpsToHttp(new Error('HTTP 404')), false);
+
+    let now = 1000;
+    const cache = createHttpsToHttpCache(5000, 2, () => now);
+    cache.markDowngraded('portal.example.com');
+    assert.equal(cache.isDowngraded('PORTAL.EXAMPLE.COM'), true);
+    now = 5999;
+    assert.equal(cache.isDowngraded('portal.example.com'), true);
+    now = 6000;
+    assert.equal(cache.isDowngraded('portal.example.com'), false);
+    cache.markDowngraded('a.example.com');
+    cache.markDowngraded('b.example.com');
+    cache.markDowngraded('c.example.com');
+    assert.equal(cache.size(), 1);
+  });
+
+  it('detects host-unreachable errors, distinguishes real stb_type rejections from valid profiles, and extracts ajax_loader from JS', () => {
+    assert.equal(isHostUnreachableError({ code: 'ENOTFOUND' }), true);
+    assert.equal(isHostUnreachableError({ cause: { code: 'ECONNREFUSED' } }), true);
+    assert.equal(isHostUnreachableError(new Error('HTTP 403 Forbidden')), false);
+
+    // Valid get_profile JSON simply echoing stb_type MUST NOT be treated as rejected
+    assert.equal(
+      isDeviceProfileRejectedBody(JSON.stringify({ js: { id: '1', stb_type: 'MAG420', status: 0 } })),
+      false
+    );
+    // Error envelope mentioning stb_type MUST be treated as rejected
+    assert.equal(
+      isDeviceProfileRejectedBody(JSON.stringify({ js: null, error: 'Invalid stb_type' })),
+      true
+    );
+    assert.equal(isDeviceProfileRejectedBody('Unsupported device profile'), true);
+
+    const js = `
+      var portal_path = 'stalker_portal';
+      var ajax_loader = portal_protocol + '://' + portal_ip + '/' + portal_path + '/server/load.php';
+    `;
+    assert.equal(
+      extractAjaxLoaderFromJs(js, 'http://tv.example.com:8080/c/'),
+      'http://tv.example.com:8080/stalker_portal/server/load.php'
+    );
+    assert.equal(
+      extractAjaxLoaderFromJs("var ajax_loader = 'http://evil.other/server/load.php';", 'http://tv.example.com/c/'),
+      null
+    );
+  });
+});
+
+describe('storage tokenlessPlaybackEnabled mutual exclusivity', () => {
+  it('forces stalkerhekEnabled off when persisted settings have tokenlessPlaybackEnabled enabled', async () => {
+    const store = new Map<string, string>();
+    const prevLS = (globalThis as Record<string, unknown>).localStorage;
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    };
+    try {
+      const { getDefaultSettings, loadSettings } = await import('./storage');
+      assert.equal(getDefaultSettings().tokenlessPlaybackEnabled, false);
+      store.set(
+        'zentv_webos_settings_v1',
+        JSON.stringify({ tokenlessPlaybackEnabled: true, stalkerhekEnabled: true })
+      );
+      const loaded = loadSettings();
+      assert.equal(loaded.tokenlessPlaybackEnabled, true);
+      assert.equal(loaded.stalkerhekEnabled, false);
+    } finally {
+      if (prevLS === undefined) delete (globalThis as Record<string, unknown>).localStorage;
+      else (globalThis as Record<string, unknown>).localStorage = prevLS;
+    }
+  });
+});
+
+describe('matchEmbedCleaner (1:1 Android MatchWebEmbedViewManager & MatchPlayerUiController rules)', () => {
+  it('blocks ad, analytics, and Telegram promo hosts plus non-essential static assets', async () => {
+    const {
+      isBlockedAdOrPromoHost,
+      isNonEssentialStaticAsset,
+      extractRegistrableDomain,
+      getEmbedIframeSandbox,
+    } = await import('./matchEmbedCleaner');
+
+    assert.equal(isBlockedAdOrPromoHost('t.me'), true);
+    assert.equal(isBlockedAdOrPromoHost('sub.doubleclick.net'), true);
+    assert.equal(isBlockedAdOrPromoHost('cdn.propellerads.com'), true);
+    assert.equal(isBlockedAdOrPromoHost('fonts.googleapis.com'), true);
+    assert.equal(isBlockedAdOrPromoHost('stream.example.com'), false);
+
+    assert.equal(isNonEssentialStaticAsset('https://cdn.example.com/favicon.ico'), true);
+    assert.equal(isNonEssentialStaticAsset('https://cdn.example.com/font.woff2?v=1'), true);
+    assert.equal(isNonEssentialStaticAsset('https://cdn.example.com/live/index.m3u8'), false);
+
+    assert.equal(extractRegistrableDomain('a.b.example.com'), 'example.com');
+    assert.equal(extractRegistrableDomain('example.com'), 'example.com');
+
+    const sandbox = getEmbedIframeSandbox();
+    assert.equal(sandbox.includes('allow-popups'), false);
+    assert.equal(sandbox.includes('allow-top-navigation'), false);
+    assert.equal(sandbox.includes('allow-modals'), false);
+  });
+
+  it('enforces registrable-domain navigation guard and forbids live match pause/seek keys', async () => {
+    const {
+      isAllowedEmbedNavigation,
+      isForbiddenLiveMatchMediaKey,
+      REVEAL_FAILSAFE_MS,
+      LIVE_MATCH_HUD_TIMEOUT_MS,
+    } = await import('./matchEmbedCleaner');
+
+    assert.equal(REVEAL_FAILSAFE_MS, 1000);
+    assert.equal(LIVE_MATCH_HUD_TIMEOUT_MS, 4500);
+
+    assert.equal(isAllowedEmbedNavigation('javascript:alert(1)', 'example.com', false), false);
+    assert.equal(isAllowedEmbedNavigation('https://t.me/promo', 'example.com', false), false);
+    assert.equal(isAllowedEmbedNavigation('https://evil-ad.net/offer', 'example.com', true), false);
+    assert.equal(isAllowedEmbedNavigation('https://sub.example.com/live', 'example.com', true), true);
+    assert.equal(isAllowedEmbedNavigation('https://other.net/player/1', 'example.com', true), true);
+    assert.equal(isAllowedEmbedNavigation('https://other.net/page', 'example.com', false), true);
+
+    assert.equal(isForbiddenLiveMatchMediaKey(' ', 32), true);
+    assert.equal(isForbiddenLiveMatchMediaKey('MediaPause', 19), true);
+    assert.equal(isForbiddenLiveMatchMediaKey(undefined, 412), true); // webOS Rewind
+    assert.equal(isForbiddenLiveMatchMediaKey(undefined, 417), true); // webOS Fast-Forward
+    assert.equal(isForbiddenLiveMatchMediaKey('ArrowRight', 39), false);
+    assert.equal(isForbiddenLiveMatchMediaKey('Enter', 13), false);
+  });
+
+  it('strips only blocked ad/promo external tags and emits Chromium 68 safe enhancer JS', async () => {
+    const { stripBlockedAdAndPromoTags, buildEmbedUiEnhancerJs } = await import('./matchEmbedCleaner');
+
+    const input = [
+      '<script src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script>',
+      '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">',
+      '<script src="https://cdn.example.com/hls.min.js"></script>',
+      '<iframe src="https://t.me/joinchat/abc"></iframe>',
+      '<img src="/favicon.ico" />',
+      '<script>window.playerInit=1;</script>',
+    ].join('');
+
+    const cleaned = stripBlockedAdAndPromoTags(input);
+    assert.equal(cleaned.includes('googlesyndication'), false);
+    assert.equal(cleaned.includes('fonts.googleapis.com'), false);
+    assert.equal(cleaned.includes('t.me/joinchat'), false);
+    assert.equal(cleaned.includes('favicon.ico'), false);
+    assert.equal(cleaned.includes('https://cdn.example.com/hls.min.js'), true);
+    assert.equal(cleaned.includes('window.playerInit=1;'), true);
+
+    const js = buildEmbedUiEnhancerJs();
+    assert.equal(js.includes('zen-embed-ui-style'), true);
+    assert.equal(js.includes('zen-fs-player'), true);
+    assert.equal(js.includes('?.'), false);
+    assert.equal(js.includes('??'), false);
+    assert.equal(/\binset\s*:/.test(js), false);
+    assert.doesNotThrow(() => new Function(js));
+  });
+});
+
+describe('Default XMLTV beIN EPG (2 AM cutoff, AFC/XTRA skip, Arabic↔English matching)', () => {
+  it('computes daily 2:00 AM local cutoffs and detects expired beIN EPG caches', async () => {
+    const {
+      getLatestDaily2amCutoffMs,
+      getNextDaily2amCutoffMs,
+      shouldClearBeinEpgFor2amCutoff,
+    } = await import('./matchesSchedule');
+
+    const before2am = new Date(2026, 11, 27, 1, 30, 0, 0).getTime();
+    const after2am = new Date(2026, 11, 27, 2, 5, 0, 0).getTime();
+    const prev2am = new Date(2026, 11, 26, 2, 0, 0, 0).getTime();
+    const today2am = new Date(2026, 11, 27, 2, 0, 0, 0).getTime();
+    const next2am = new Date(2026, 11, 28, 2, 0, 0, 0).getTime();
+
+    assert.equal(getLatestDaily2amCutoffMs(before2am), prev2am);
+    assert.equal(getNextDaily2amCutoffMs(before2am), today2am);
+    assert.equal(getLatestDaily2amCutoffMs(after2am), today2am);
+    assert.equal(getNextDaily2amCutoffMs(after2am), next2am);
+
+    assert.equal(shouldClearBeinEpgFor2amCutoff(prev2am, before2am), false);
+    assert.equal(shouldClearBeinEpgFor2amCutoff(prev2am, after2am), true);
+    assert.equal(shouldClearBeinEpgFor2amCutoff(today2am, after2am), false);
+    assert.equal(shouldClearBeinEpgFor2amCutoff(null, after2am), true);
+  });
+
+  it('filters out AFC, XTRA, MAX, News, Alkass, 4K, FTA, and non-Arabic channels while keeping beIN SPORTS 1-9 Arabic', async () => {
+    const { resolveArabicBeinChannel1To9 } = await import('../../server/beinSchedule');
+
+    assert.equal(resolveArabicBeinChannel1To9('beIN_SPORTS1_DIGITAL_Mono_AR.bein', ['beIN SPORTS 1']), 1);
+    assert.equal(resolveArabicBeinChannel1To9('beIN_SPORTS6_DIGITAL_Mono-d-1_AR.bein', ['beIN SPORTS 6']), 6);
+    assert.equal(resolveArabicBeinChannel1To9('logos-_beINSPORTS8_AR.bein', ['beIN SPORTS 8']), 8);
+    assert.equal(resolveArabicBeinChannel1To9('logos-_beINSPORTS9_AR.bein', ['beIN SPORTS 9']), 9);
+
+    assert.equal(resolveArabicBeinChannel1To9('beIN_SPORTS_AFC_AR.bein', ['beIN SPORTS AFC']), null);
+    assert.equal(resolveArabicBeinChannel1To9('beIN_SPORTS_XTRA1_Digital_Mono_AR.bein', ['beIN SPORTS XTRA 1']), null);
+    assert.equal(resolveArabicBeinChannel1To9('beIN_SPORTS_MAX1_DIGITAL_Mono_AR.bein', ['beIN SPORTS MAX 1']), null);
+    assert.equal(resolveArabicBeinChannel1To9('beinNEWS_DIGITAL_Mono_AR.bein', ['beIN SPORTS NEWS']), null);
+    assert.equal(resolveArabicBeinChannel1To9('bein_SPORTS_FTA_DIGITAL_Mono_AR.bein', ['beIN SPORTS FTA']), null);
+    assert.equal(resolveArabicBeinChannel1To9('4k_DIGITAL_Mono_AR.bein', ['beIN 4K']), null);
+    assert.equal(resolveArabicBeinChannel1To9('Alkass_1_AR.bein', ['Alkass 1']), null);
+    assert.equal(resolveArabicBeinChannel1To9('beIN_SPORTS2_ENGLISH_Digital_Mono_AR.bein', ['beIN SPORTS 2 EN']), null);
+    assert.equal(resolveArabicBeinChannel1To9('beIN_SPORTS2_FRENCH_Digital_Mono_AR.bein', ['beIN SPORTS 2 FR']), null);
+    assert.equal(resolveArabicBeinChannel1To9('beIN_SPORTS1_DIGITAL_Mono_EN.bein', ['beIN SPORTS 1']), null);
+  });
+
+  it('skips short previews/replays and AFC/XTRA channels in XMLTV parsing and keeps live matches', async () => {
+    const { parseXmltvBeinSchedule } = await import('../../server/beinSchedule');
+    const xml = `
+      <tv>
+        <channel id="beIN_SPORTS1_DIGITAL_Mono_AR.bein"><display-name>beIN SPORTS 1</display-name></channel>
+        <channel id="beIN_SPORTS2_DIGITAL_Mono_AR.bein"><display-name>beIN SPORTS 2</display-name></channel>
+        <channel id="beIN_SPORTS_XTRA1_Digital_Mono_AR.bein"><display-name>beIN SPORTS XTRA 1</display-name></channel>
+        <channel id="beIN_SPORTS_AFC_AR.bein"><display-name>beIN SPORTS AFC</display-name></channel>
+        <programme start="20261227123000 +0100" stop="20261227130000 +0100" channel="beIN_SPORTS1_DIGITAL_Mono_AR.bein">
+          <title>Al Nassr Club (KSA) vs Al Wasl FC (UAE)</title><sub-title>MD 3</sub-title>
+        </programme>
+        <programme start="20261227183000 +0100" stop="20261227213000 +0100" channel="beIN_SPORTS2_DIGITAL_Mono_AR.bein">
+          <title>Al Nassr Club (KSA) vs Al Wasl FC (UAE)</title><sub-title>MD 3</sub-title>
+        </programme>
+        <programme start="20261227154500 +0100" stop="20261227181500 +0100" channel="beIN_SPORTS1_DIGITAL_Mono_AR.bein">
+          <title>Manchester United vs Nottingham Forest</title><sub-title>Week 17</sub-title>
+        </programme>
+        <programme start="20261227190000 +0100" stop="20261227213000 +0100" channel="beIN_SPORTS_XTRA1_Digital_Mono_AR.bein">
+          <title>Chelsea vs Arsenal</title>
+        </programme>
+        <programme start="20261227190000 +0100" stop="20261227213000 +0100" channel="beIN_SPORTS_AFC_AR.bein">
+          <title>Al Hilal vs Al Ain</title>
+        </programme>
+      </tv>
+    `;
+    const nowMs = Date.parse('2026-12-27T16:00:00Z');
+    const entries = parseXmltvBeinSchedule(xml, nowMs);
+    assert.equal(entries.length, 2);
+    assert.equal(entries[0].channelNumber, 2);
+    assert.equal(entries[1].channelNumber, 1);
+  });
+
+  it('matches Arabic and English team names accurately without single-team or sub-club false positives', async () => {
+    const { isSameTeam, findBeinChannelInSchedule, annotateMatchesWithSchedule } = await import('./beinMatcher');
+
+    assert.equal(isSameTeam('النصر', 'Al Nassr Club (KSA)'), true);
+    assert.equal(isSameTeam('الوصل', 'Al Wasl FC (UAE)'), true);
+    assert.equal(isSameTeam('نوتنجهام فورست', 'Nottingham Forest'), true);
+    assert.equal(isSameTeam('كوفنتري سيتي', 'Coventry City'), true);
+    assert.equal(isSameTeam('كريستال بالاس', 'Crystal Palace'), true);
+    assert.equal(isSameTeam('الرجاء البيضاوي', 'Raja CA (MAR)'), true);
+    assert.equal(isSameTeam('الوداد الرياضي تمارة', 'الوداد الرياضي'), false);
+    assert.equal(isSameTeam('Al Ahly FC (EGY)', 'Al Ahly Tripoli (LBY)'), false);
+
+    const schedule = [
+      {
+        homeName: 'Al Nassr Club (KSA)',
+        awayName: 'Al Wasl FC (UAE)',
+        channelNumber: 2,
+        startEpochMs: Date.parse('2026-12-27T17:30:00Z'),
+        stopEpochMs: Date.parse('2026-12-27T20:30:00Z'),
+      },
+      {
+        homeName: 'Al Nassr Club (KSA)',
+        awayName: 'PFC Neftchi (UZB)',
+        channelNumber: 5,
+        startEpochMs: Date.parse('2026-12-27T16:00:00Z'),
+        stopEpochMs: Date.parse('2026-12-27T17:45:00Z'),
+      },
+      {
+        homeName: 'Manchester United',
+        awayName: 'Nottingham Forest',
+        channelNumber: 1,
+        startEpochMs: Date.parse('2026-12-27T14:45:00Z'),
+        stopEpochMs: Date.parse('2026-12-27T17:15:00Z'),
+      },
+      {
+        homeName: 'Wydad AC',
+        awayName: 'Hassania Agadir',
+        channelNumber: 4,
+        startEpochMs: Date.parse('2026-12-27T18:00:00Z'),
+        stopEpochMs: Date.parse('2026-12-27T20:00:00Z'),
+      },
+    ];
+
+    assert.equal(
+      findBeinChannelInSchedule(
+        { homeName: 'النصر', awayName: 'الوصل', startEpochMs: Date.parse('2026-12-27T16:00:00Z') },
+        schedule
+      ),
+      2
+    );
+    assert.equal(
+      findBeinChannelInSchedule(
+        { homeName: 'مانشستر يونايتد', awayName: 'نوتنجهام فورست', startEpochMs: Date.parse('2026-12-27T16:30:00Z') },
+        schedule
+      ),
+      1
+    );
+    // Single-team overlap (النصر vs فريق آخر) must NOT falsely map to beIN 2 or beIN 5
+    assert.equal(
+      findBeinChannelInSchedule(
+        { homeName: 'النصر', awayName: 'الشباب', startEpochMs: Date.parse('2026-12-27T16:00:00Z') },
+        schedule
+      ),
+      null
+    );
+    // Distinct city club (الوداد الرياضي تمارة) must NOT collide with Wydad AC
+    assert.equal(
+      findBeinChannelInSchedule(
+        { homeName: 'الوداد الرياضي تمارة', awayName: 'اتحاد طنجة', startEpochMs: Date.parse('2026-12-27T18:00:00Z') },
+        schedule
+      ),
+      null
+    );
+
+    const { matches: annotated, channelMap } = annotateMatchesWithSchedule(
+      [
+        {
+          id: 'm-1',
+          externalMatchId: '1',
+          homeName: 'النصر',
+          awayName: 'الوصل',
+          homeLogo: '',
+          awayLogo: '',
+          rawTimeText: '17:00',
+          startEpochMs: Date.parse('2026-12-27T16:00:00Z'),
+          localTimeText: '16:00',
+          status: 'live',
+          watchUrl: 'https://example.com',
+        },
+        {
+          id: 'm-2',
+          externalMatchId: '2',
+          homeName: 'الوداد الرياضي تمارة',
+          awayName: 'اتحاد طنجة',
+          homeLogo: '',
+          awayLogo: '',
+          rawTimeText: '19:00',
+          startEpochMs: Date.parse('2026-12-27T18:00:00Z'),
+          localTimeText: '18:00',
+          status: 'not_started',
+          watchUrl: 'https://example.com',
+        },
+      ],
+      schedule
+    );
+    assert.equal(annotated[0].beinChannelNumber, 2);
+    assert.equal(annotated[0].channelLabel, 'beIN SPORTS 2');
+    assert.equal(annotated[1].beinChannelNumber ?? null, null);
+    assert.deepEqual(channelMap, { 'm-1': 2 });
+  });
+});
+
+describe('Tokenless playback helpers (Android ZenTV parity)', () => {
+  it('decodes base64 plain URL and JSON stream commands while ignoring invalid input', async () => {
+    const { tryDecodeBase64Command } = await import('./stalkerCompat');
+
+    const rawUrl = 'http://portal.example.com/play/live.php?mac=00:1A:79:11:22:33&stream=42&play_token=abc';
+    const b64Url = Buffer.from(rawUrl, 'utf8').toString('base64');
+    assert.equal(tryDecodeBase64Command(b64Url), rawUrl);
+
+    const b64UrlSafe = Buffer.from(rawUrl, 'utf8')
+      .toString('base64')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    assert.equal(tryDecodeBase64Command(b64UrlSafe), rawUrl);
+
+    const jsonCmd = JSON.stringify({ cmd: 'ffrt http://portal.example.com/play/movie.php?stream=99&token=xyz' });
+    assert.equal(
+      tryDecodeBase64Command(Buffer.from(jsonCmd, 'utf8').toString('base64')),
+      'ffrt http://portal.example.com/play/movie.php?stream=99&token=xyz'
+    );
+
+    assert.equal(tryDecodeBase64Command('http://already-a-url.example/stream.m3u8'), null);
+    assert.equal(tryDecodeBase64Command('short'), null);
+    assert.equal(tryDecodeBase64Command('not base64 with spaces'), null);
+  });
+
+  it('builds tokenless playback headers without Authorization, Referer, or cross-host cookies', async () => {
+    const { buildTokenlessStreamHeaders } = await import('./stalkerCompat');
+
+    const sameHost = buildTokenlessStreamHeaders({
+      userAgent: 'MAG420-UA',
+      xUserAgent: 'Model: MAG420; Link: WiFi',
+      macAddress: '00:1A:79:AA:BB:CC',
+      portalHost: 'portal.example.com',
+      targetHost: 'portal.example.com',
+    });
+    assert.equal(sameHost['User-Agent'], 'MAG420-UA');
+    assert.equal(sameHost['X-User-Agent'], 'Model: MAG420; Link: WiFi');
+    assert.equal(sameHost.Accept, '*/*');
+    assert.equal(sameHost.Cookie, 'mac=00:1A:79:AA:BB:CC; stb_lang=en; timezone=UTC');
+    assert.equal(sameHost.Authorization, undefined);
+    assert.equal(sameHost.Referer, undefined);
+
+    const crossHost = buildTokenlessStreamHeaders({
+      userAgent: 'MAG420-UA',
+      xUserAgent: 'Model: MAG420; Link: WiFi',
+      macAddress: '00:1A:79:AA:BB:CC',
+      portalHost: 'portal.example.com',
+      targetHost: 'cdn.otherhost.net',
+    });
+    assert.equal(crossHost.Cookie, undefined);
+    assert.equal(crossHost.Authorization, undefined);
+    assert.equal(crossHost.Referer, undefined);
+
+    // Exact-host match (matching Android StalkerPortalClient.kt:768) strips cookie on sibling subdomain
+    const subdomainHost = buildTokenlessStreamHeaders({
+      userAgent: 'MAG420-UA',
+      xUserAgent: 'Model: MAG420; Link: WiFi',
+      macAddress: '00:1A:79:AA:BB:CC',
+      portalHost: 'portal.example.com',
+      targetHost: 'cdn.example.com',
+    });
+    assert.equal(subdomainHost.Cookie, undefined);
+  });
+
+  it('strips play_token/token only on /play/*.php endpoints and respects preferLiveM3u8', async () => {
+    const { toTokenlessPlayUrl } = await import('./stalkerCompat');
+
+    assert.equal(
+      toTokenlessPlayUrl(
+        'http://p.example/play/live.php?mac=00:1A:79:11:22:33&stream=7&extension=ts&play_token=SECRET',
+        'itv',
+        true
+      ),
+      'http://p.example/play/live.php?mac=00:1A:79:11:22:33&stream=7&extension=m3u8'
+    );
+    assert.equal(
+      toTokenlessPlayUrl(
+        'http://p.example/play/live.php?mac=00:1A:79:11:22:33&stream=7&extension=ts&play_token=SECRET',
+        'itv',
+        false
+      ),
+      'http://p.example/play/live.php?mac=00:1A:79:11:22:33&stream=7&extension=ts'
+    );
+    assert.equal(
+      toTokenlessPlayUrl(
+        'http://p.example/play/movie.php?mac=00:1A:79:11:22:33&stream=55&type=movie&token=TOK1&play_token=TOK2',
+        'vod',
+        false
+      ),
+      'http://p.example/play/movie.php?mac=00:1A:79:11:22:33&stream=55&type=movie'
+    );
+    // Post-redirect CDN URLs with signed tokens must NOT be mutated
+    const cdnUrl = 'http://50.7.220.82/hls/stream7.m3u8?token=cdn_sig_123';
+    assert.equal(toTokenlessPlayUrl(cdnUrl, 'itv', true), cdnUrl);
+  });
+});
 

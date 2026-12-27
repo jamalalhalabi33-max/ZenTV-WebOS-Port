@@ -9,8 +9,14 @@ import {
   normalizeCustomHex,
   resolveFavoriteColorPreset,
 } from '../lib/favoritePalette';
+import {
+  cleanStreamCommandPrefix,
+  decodeCustomStreamUrl,
+  isPlayableStreamUrl,
+} from '../lib/stalkerCompat';
 import { ZenDialog, ZenDialogFooter, ZenDialogMenuOption } from './ZenDialog';
 import {
+  ZenChangeUrlPngIcon,
   ZenCopyLinkPngIcon,
   ZenDeleteIcon,
   ZenImageEditPngIcon,
@@ -156,6 +162,82 @@ export const ChangeImageModal: React.FC<ChangeImageModalProps> = ({
         </div>
 
         <ZenDialogFooter confirmLabel="Save" confirmType="submit" onCancel={onClose} />
+      </form>
+    </ZenDialog>
+  );
+};
+
+interface ChangeStreamUrlModalProps {
+  open: boolean;
+  itemName: string;
+  initialUrl: string;
+  onSave: (cleanedUrl: string) => void;
+  onClose: () => void;
+}
+
+export const ChangeStreamUrlModal: React.FC<ChangeStreamUrlModalProps> = ({
+  open,
+  itemName,
+  initialUrl,
+  onSave,
+  onClose,
+}) => {
+  const normalizedInitial = decodeCustomStreamUrl(initialUrl) || initialUrl || '';
+  const [url, setUrl] = useState(normalizedInitial);
+
+  useEffect(() => {
+    if (!open) return;
+    setUrl(decodeCustomStreamUrl(initialUrl) || initialUrl || '');
+    const id = window.setTimeout(() => focusFirstInScope('[data-modal-initial="true"]'), 40);
+    return () => window.clearTimeout(id);
+  }, [open, initialUrl]);
+
+  const trimmed = url.trim();
+  const cleaned = cleanStreamCommandPrefix(trimmed);
+  const isValid = Boolean(trimmed && isPlayableStreamUrl(trimmed));
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isValid) return;
+    onSave(cleaned);
+  };
+
+  return (
+    <ZenDialog
+      open={open}
+      title="Change stream URL"
+      subtitle={itemName}
+      maxWidthClass="max-w-[30rem]"
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-[0.75rem]">
+        <div>
+          <label className="mb-[0.375rem] block text-[0.8125rem] font-bold text-[#9E9B93]">
+            Stream URL
+          </label>
+          <input
+            type="text"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://example.com/live/stream.m3u8"
+            data-focusable="true"
+            data-modal-initial="true"
+            className="h-[2.875rem] w-full rounded-[0.625rem] border border-[#3A352D] bg-[#131210] px-[0.875rem] font-mono text-[0.8125rem] text-[#F4F1EA] placeholder-[#68655E]"
+          />
+        </div>
+
+        {trimmed && !isValid && (
+          <p className="text-[0.75rem] font-medium text-[#E05353]">
+            Enter a valid http://, https://, rtsp://, rtmp://, udp://, or rtp:// stream URL.
+          </p>
+        )}
+
+        <ZenDialogFooter
+          confirmLabel="Save"
+          confirmType="submit"
+          confirmDisabled={!isValid}
+          onCancel={onClose}
+        />
       </form>
     </ZenDialog>
   );
@@ -342,6 +424,7 @@ interface FavItemOptionsModalProps {
   favorite: StalkerFavorite | null;
   availableFolders: FavoriteCategory[];
   onChangeImage: () => void;
+  onChangeUrl: () => void;
   onRename: () => void;
   onCopyLink: () => void;
   onMoveToFolder: (folderId: string | null) => void;
@@ -354,6 +437,7 @@ export const FavItemOptionsModal: React.FC<FavItemOptionsModalProps> = ({
   favorite,
   availableFolders,
   onChangeImage,
+  onChangeUrl,
   onRename,
   onCopyLink,
   onMoveToFolder,
@@ -419,6 +503,11 @@ export const FavItemOptionsModal: React.FC<FavItemOptionsModalProps> = ({
             icon={<ZenImageEditPngIcon className="h-[1.125rem] w-[1.125rem]" />}
             onClick={onChangeImage}
             initialFocus
+          />
+          <ZenDialogMenuOption
+            label="Change stream URL"
+            icon={<ZenChangeUrlPngIcon className="h-[1.125rem] w-[1.125rem]" />}
+            onClick={onChangeUrl}
           />
           <ZenDialogMenuOption
             label="Rename channel"
