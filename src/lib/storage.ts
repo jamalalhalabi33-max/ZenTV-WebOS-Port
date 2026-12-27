@@ -34,7 +34,6 @@ export function getDefaultSettings(): AppSettings {
   return {
     playerEngine: 'web',
     stalkerhekEnabled: true,
-    tokenlessPlaybackEnabled: false,
     hlsModeEnabled: true,
     matchSourceMode: 'default',
     beinFavoriteCategoryId: '',
@@ -55,19 +54,13 @@ export function loadSettings(): AppSettings {
     const raw = localStorage.getItem(KEYS.settings);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
-    const tokenlessPlaybackEnabled =
-      typeof parsed.tokenlessPlaybackEnabled === 'boolean'
-        ? parsed.tokenlessPlaybackEnabled
-        : defaults.tokenlessPlaybackEnabled;
-    const stalkerhekEnabled = tokenlessPlaybackEnabled
-      ? false
-      : typeof parsed.stalkerhekEnabled === 'boolean'
+    const stalkerhekEnabled =
+      typeof parsed.stalkerhekEnabled === 'boolean'
         ? parsed.stalkerhekEnabled
         : defaults.stalkerhekEnabled;
     return {
       playerEngine: 'web',
       stalkerhekEnabled,
-      tokenlessPlaybackEnabled,
       hlsModeEnabled:
         typeof parsed.hlsModeEnabled === 'boolean'
           ? parsed.hlsModeEnabled

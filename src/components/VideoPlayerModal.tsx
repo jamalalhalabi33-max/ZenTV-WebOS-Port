@@ -122,7 +122,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     }
   }, []);
 
-  const cleanupPlayback = useCallback(async () => {
+  const cleanupPlayback = useCallback(() => {
     clearStallTimer();
     hasAttachedStreamRef.current = false;
     if (hlsRef.current) {
@@ -147,7 +147,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     if (activeSessionRef.current) {
       const sid = activeSessionRef.current;
       activeSessionRef.current = undefined;
-      await destroyProxySession(sid);
+      void destroyProxySession(sid);
     }
   }, [clearStallTimer]);
 
@@ -173,7 +173,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     setStreamInfo(null);
 
     const run = async () => {
-      await cleanupPlayback();
+      cleanupPlayback();
       if (myGen !== playbackGenRef.current) return;
 
       const streamKey = makeStreamCacheKey(portal.id, item.mediaType, item.id, item.seriesNumber);
@@ -201,10 +201,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       }
 
       try {
-        const cachedEntry =
-          attemptSeq === 0 && !settings.tokenlessPlaybackEnabled
-            ? await getCachedStreamUrl(streamKey)
-            : null;
+        const cachedEntry = attemptSeq === 0 ? await getCachedStreamUrl(streamKey) : null;
         if (myGen !== playbackGenRef.current) return;
         const resolved = await resolveStream(
           {
@@ -218,17 +215,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           settings
         );
         if (myGen !== playbackGenRef.current) {
-          await destroyProxySession(resolved.sessionId);
+          void destroyProxySession(resolved.sessionId);
           return;
         }
-        if (!settings.tokenlessPlaybackEnabled) {
-          saveCachedStreamUrl({
-            key: streamKey,
-            upstreamUrl: resolved.upstreamUrl,
-            streamKind: resolved.streamKind,
-            cmd: item.cmd,
-          });
-        }
+        saveCachedStreamUrl({
+          key: streamKey,
+          upstreamUrl: resolved.upstreamUrl,
+          streamKind: resolved.streamKind,
+          cmd: item.cmd,
+        });
         activeSessionRef.current = resolved.sessionId;
         setStreamInfo(resolved);
         if (resolved.portalToken && resolved.portalToken !== portal.lastToken) {
@@ -245,10 +240,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     void run();
     return () => {
       playbackGenRef.current++;
-      void cleanupPlayback();
+      cleanupPlayback();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.id, item.cmd, item.seriesNumber, item.isDirectStream, attemptSeq, settings.stalkerhekEnabled, settings.hlsModeEnabled, settings.tokenlessPlaybackEnabled]);
+  }, [item.id, item.cmd, item.seriesNumber, item.isDirectStream, attemptSeq, settings.stalkerhekEnabled, settings.hlsModeEnabled]);
 
   // Attach resolved URL to Web Player (hls.js)
   useEffect(() => {
@@ -348,8 +343,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         const hls = new Hls({
           enableWorker: !isWebOsRuntime(),
           lowLatencyMode: isLive,
+          startFragPrefetch: true,
           backBufferLength: isLive ? 30 : 90,
           maxBufferLength: isLive ? 18 : 45,
+          manifestLoadingTimeOut: 8000,
+          levelLoadingTimeOut: 8000,
+          fragLoadingTimeOut: 12000,
           manifestLoadingMaxRetry: 4,
           levelLoadingMaxRetry: 4,
           fragLoadingMaxRetry: 6,

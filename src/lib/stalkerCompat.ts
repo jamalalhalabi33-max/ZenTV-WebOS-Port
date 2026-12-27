@@ -1,4 +1,4 @@
-import type { StalkerMediaType, StalkerPortal } from '../types';
+import type { StalkerPortal } from '../types';
 
 export const CUSTOM_STREAM_URL_PREFIX = '__ZEN_URL__:';
 export const HTTPS_TO_HTTP_CACHE_TTL_MS = 10 * 60_000;
@@ -43,73 +43,6 @@ const ENGLISH_MONTHS: Record<string, number> = {
 
 export function isPlayPhpEndpoint(url: string): boolean {
   return PLAY_PHP_HINT_RE.test((url || '').trim());
-}
-
-/**
- * Strips `play_token` and `token` query parameters from Stalker `/play/live.php`,
- * `/play/movie.php`, and `/play/series.php` URLs while preserving `mac`, `stream`,
- * `type`, and all other non-token parameters.
- * For live `/play/live.php` URLs with `preferLiveM3u8 = true`, switches `ts`/`hls`/empty
- * `extension` to `m3u8`.
- */
-export function toTokenlessPlayUrl(
-  url: string,
-  mediaType?: StalkerMediaType | null,
-  preferLiveM3u8 = true
-): string {
-  const trimmed = (url || '').trim();
-  if (!trimmed || !isPlayPhpEndpoint(trimmed)) return trimmed;
-  const qIdx = trimmed.indexOf('?');
-  if (qIdx < 0) return trimmed;
-
-  const base = trimmed.slice(0, qIdx);
-  const afterQ = trimmed.slice(qIdx + 1);
-  const hashIdx = afterQ.indexOf('#');
-  const rawQuery = hashIdx >= 0 ? afterQ.slice(0, hashIdx) : afterQ;
-  const fragment = hashIdx >= 0 ? afterQ.slice(hashIdx) : '';
-
-  const entries: Array<[string, string]> = [];
-  const indexByKey = new Map<string, number>();
-
-  if (rawQuery.trim()) {
-    const pairs = rawQuery.split('&');
-    for (let i = 0; i < pairs.length; i++) {
-      const pair = pairs[i];
-      if (!pair) continue;
-      const eq = pair.indexOf('=');
-      const k = (eq >= 0 ? pair.slice(0, eq) : pair).trim();
-      const v = (eq >= 0 ? pair.slice(eq + 1) : '').trim();
-      if (!k) continue;
-      const lk = k.toLowerCase();
-      if (lk === 'play_token' || lk === 'token') continue;
-      const existing = indexByKey.get(lk);
-      if (existing !== undefined) {
-        entries[existing] = [k, v];
-      } else {
-        indexByKey.set(lk, entries.length);
-        entries.push([k, v]);
-      }
-    }
-  }
-
-  const isLivePlay = base.toLowerCase().includes('/play/live.php') || mediaType === 'itv';
-  if (isLivePlay && preferLiveM3u8) {
-    const extIdx = indexByKey.get('extension');
-    const curExt = extIdx !== undefined ? entries[extIdx][1].toLowerCase() : '';
-    if (!curExt || curExt === 'null' || curExt === 'undefined' || curExt === 'hls' || curExt === 'ts') {
-      if (extIdx !== undefined) {
-        entries[extIdx][1] = 'm3u8';
-      } else {
-        entries.push(['extension', 'm3u8']);
-      }
-    }
-  }
-
-  const rebuiltQuery = entries
-    .map(([k, v]) => (k.toLowerCase() === 'mac' ? `${k}=${v}` : `${k}=${v.replace(/ /g, '%20')}`))
-    .join('&');
-
-  return rebuiltQuery ? `${base}?${rebuiltQuery}${fragment}` : `${base}${fragment}`;
 }
 
 export function cleanStreamCommandPrefix(raw: string): string {
@@ -197,35 +130,6 @@ export function tryDecodeBase64Command(raw: string): string | null {
     return decoded;
   }
   return null;
-}
-
-/**
- * 1:1 port of Android StalkerPortalClient.buildStreamPlaybackHeaders(..., includeLiveSessionAuth = false):
- * Sends only STB User-Agent, X-User-Agent, Accept, and base `mac`/`stb_lang`/`timezone` Cookie on the exact portal host.
- * NEVER sends Authorization, Referer, or extra session cookies.
- */
-export function buildTokenlessStreamHeaders(params: {
-  userAgent: string;
-  xUserAgent: string;
-  macAddress: string;
-  portalHost?: string;
-  targetHost?: string;
-  timezone?: string;
-}): Record<string, string> {
-  const headers: Record<string, string> = {
-    'User-Agent': params.userAgent,
-    'X-User-Agent': params.xUserAgent,
-    Accept: '*/*',
-  };
-  const pHost = (params.portalHost || '').trim().toLowerCase().replace(/\.$/, '');
-  const tHost = (params.targetHost || '').trim().toLowerCase().replace(/\.$/, '');
-  const isSameHost = !pHost || !tHost || pHost === tHost;
-  if (isSameHost && params.macAddress && params.macAddress.trim()) {
-    const cleanMac = params.macAddress.replace(/[\r\n]/g, '').trim();
-    const tz = (params.timezone || 'UTC').replace(/[\r\n]/g, '').trim() || 'UTC';
-    headers.Cookie = `mac=${cleanMac}; stb_lang=en; timezone=${tz}`;
-  }
-  return headers;
 }
 
 export function encodeCustomStreamUrl(url: string): string {

@@ -64,7 +64,6 @@ interface NativeAudioTrackList {
 interface VodPlayerModalProps {
   portal: StalkerPortal;
   item: StalkerMediaItem;
-  tokenlessMode?: boolean;
   onUpdatePortal: (portal: StalkerPortal) => void;
   onClose: () => void;
 }
@@ -72,7 +71,6 @@ interface VodPlayerModalProps {
 export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
   portal,
   item,
-  tokenlessMode = false,
   onUpdatePortal,
   onClose,
 }) => {
@@ -303,7 +301,6 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
               directUrl: directCmd,
               containerExtension: item.containerExtension,
               forceFresh: forceFreshNext,
-              tokenlessMode,
             });
           } else {
             const isHls = directCmd.toLowerCase().includes('.m3u8');
@@ -316,8 +313,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
             };
           }
         } else {
-          const cachedEntry =
-            forceFreshNext || tokenlessMode ? null : await getCachedStreamUrl(streamKey);
+          const cachedEntry = forceFreshNext ? null : await getCachedStreamUrl(streamKey);
           if (cancelled || myGen !== playbackGenRef.current) return;
           info = await resolveVodStream({
             portal,
@@ -330,7 +326,6 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
             categoryId: item.categoryId,
             forceFresh: forceFreshNext,
             cachedUpstreamUrl: cachedEntry?.upstreamUrl,
-            tokenlessMode,
           });
         }
       } catch (err) {
@@ -347,14 +342,12 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
         return;
       }
 
-      if (!tokenlessMode) {
-        saveCachedStreamUrl({
-          key: streamKey,
-          upstreamUrl: info.upstreamUrl,
-          streamKind: info.streamKind,
-          cmd: item.cmd || item.parentCmd || '',
-        });
-      }
+      saveCachedStreamUrl({
+        key: streamKey,
+        upstreamUrl: info.upstreamUrl,
+        streamKind: info.streamKind,
+        cmd: item.cmd || item.parentCmd || '',
+      });
       setForceFreshNext(false);
       activeSessionRef.current = info.sessionId;
       activeInfoRef.current = info;
@@ -505,7 +498,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
       void cleanupPlayback();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [portal.id, item.id, item.cmd, item.seriesNumber, attemptSeq, tokenlessMode]);
+  }, [portal.id, item.id, item.cmd, item.seriesNumber, attemptSeq]);
 
   const persistProgress = useCallback(
     (posSec: number, durSec: number, force = false) => {

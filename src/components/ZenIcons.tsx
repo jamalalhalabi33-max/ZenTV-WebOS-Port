@@ -146,28 +146,6 @@ export const ZenLanIcon: React.FC<ZenIconProps> = ({ className = 'h-[1.25rem] w-
   </svg>
 );
 
-/** 1:1 Tokenless Playback Key-Off Icon (ic_key_off.xml) */
-export const ZenKeyOffIcon: React.FC<ZenIconProps> = ({ className = 'h-[1.25rem] w-[1.25rem]' }) => (
-  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-    <path
-      d="M11.15,9.5H20.8Q21.45,9.5 21.85,9.95T22.25,11.1V12.6Q22.25,13.25 21.82,13.65T20.75,14.05H20.1V15.4Q20.1,16.05 19.65,16.45T18.55,16.85Q17.95,16.85 17.55,16.45T17.15,15.4V14.05H15.7L11.15,9.5Z"
-      fill="currentColor"
-    />
-    <path
-      d="M4.25,7.05A5.25,5.25 0 1 0 11.75,14.55L9.0,11.8A1.85,1.85 0 1 1 6.75,9.55L4.25,7.05Z"
-      fill="currentColor"
-      fillRule="evenodd"
-    />
-    <path
-      d="M3.1,3.1L20.9,20.9"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeWidth="2"
-      fill="none"
-    />
-  </svg>
-);
-
 /** 1:1 Settings Video Camera Icon (ic_settings_video_camera.xml) */
 export const ZenVideoCameraIcon: React.FC<ZenIconProps> = ({ className = 'h-[1.25rem] w-[1.25rem]' }) => (
   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>

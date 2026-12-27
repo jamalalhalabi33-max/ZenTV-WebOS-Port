@@ -5,7 +5,6 @@ import type { StalkerMediaType, StalkerPortal } from '../src/types.ts';
 import {
   assertSafeExternalUrl,
   buildPortalHeaders,
-  buildTokenlessHeadersForTarget,
   createStreamLink,
   sameRootDomain,
   sendWatchdogHeartbeat,
@@ -15,7 +14,6 @@ import {
   isEligibleForHttpsFallback,
   rewriteHttpsToHttp,
   shouldFallbackHttpsToHttp,
-  toTokenlessPlayUrl,
 } from '../src/lib/stalkerCompat.ts';
 
 const httpsFallbackCache = createHttpsToHttpCache();
@@ -29,10 +27,12 @@ export interface StalkerHekSession {
   streamId?: string;
   hlsMode: boolean;
   stalkerhekEnabled: boolean;
-  tokenlessMode?: boolean;
   upstreamUrl: string;
   streamKind: 'hls' | 'mpegts' | 'file';
   hlsStrategy: string;
+  initialPlaylistText?: string;
+  initialPlaylistUrl?: string;
+  initialPlaylistExpiresAt?: number;
   lastActivityAt: number;
   lastLinkRefreshedAt: number;
   refreshPromise?: Promise<boolean>;
@@ -204,7 +204,8 @@ export async function fetchWithSafeRedirects(
   baseHeaders: Record<string, string>,
   extraHeaders: Record<string, string> = {},
   timeoutMs = 20_000,
-  maxRedirects = 5
+  maxRedirects = 5,
+  externalSignal?: AbortSignal
 ): Promise<{ response: globalThis.Response; finalUrl: string }> {
   let currentUrl = targetUrl;
   let initialHost = new URL(targetUrl).hostname;
@@ -215,6 +216,9 @@ export async function fetchWithSafeRedirects(
   };
 
   for (let i = 0; i <= maxRedirects; i++) {
+    if (externalSignal?.aborted) {
+      throw new Error('Request aborted');
+    }
     await assertSafeExternalUrl(currentUrl);
     const parsedCur = new URL(currentUrl);
     const curHost = parsedCur.hostname.toLowerCase();
@@ -232,6 +236,11 @@ export async function fetchWithSafeRedirects(
 
     const doSingleFetch = async (urlToFetch: string, perAttemptTimeoutMs: number) => {
       const controller = new AbortController();
+      const onExternalAbort = () => controller.abort();
+      if (externalSignal) {
+        if (externalSignal.aborted) controller.abort();
+        else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
       const timer = setTimeout(() => controller.abort(), perAttemptTimeoutMs);
       try {
         return await fetch(urlToFetch, {
@@ -242,6 +251,9 @@ export async function fetchWithSafeRedirects(
         });
       } finally {
         clearTimeout(timer);
+        if (externalSignal) {
+          externalSignal.removeEventListener('abort', onExternalAbort);
+        }
       }
     };
 
@@ -286,7 +298,7 @@ export async function fetchWithSafeRedirects(
       const nextUrl = new URL(loc, targetFetchUrl).toString();
       const nextHost = new URL(nextUrl).hostname;
       if (!sameRootDomain(initialHost, nextHost)) {
-        // Strip portal credentials on cross-domain CDN redirects (StalkerHek / tokenless rule)
+        // Strip portal credentials on cross-domain CDN redirects (StalkerHek rule)
         const sanitized: Record<string, string> = {
           Accept: '*/*',
           'Accept-Encoding': 'identity',
@@ -324,23 +336,77 @@ function revertToTsIfLivePlay(rawUrl: string): string {
   return changed ? `${basePath}?${rebuilt.join('&')}${fragment}` : rawUrl;
 }
 
-async function readProbeSample(response: globalThis.Response, maxBytes = 2048, timeoutMs = 4_500): Promise<Uint8Array> {
-  if (!response.body) return new Uint8Array(0);
+const MAX_INITIAL_PLAYLIST_BYTES = 262_144;
+const INITIAL_PLAYLIST_CACHE_TTL_MS = 10_000;
+
+interface ProbeOutcome {
+  kind: 'hls' | 'mpegts' | 'invalid' | 'unknown';
+  finalUrl: string;
+  strategy: string;
+  status: number;
+  tokenExpired: boolean;
+  playlistText?: string;
+}
+
+export interface ResolvedBestStream {
+  url: string;
+  streamKind: 'hls' | 'mpegts' | 'file';
+  strategy: string;
+  initialPlaylistText?: string;
+  initialPlaylistUrl?: string;
+  tokenExpired?: boolean;
+}
+
+function isValidM3u8Text(text: string): boolean {
+  const cleaned = text.replace(/^\uFEFF/, '').trimStart();
+  return /^#EXTM3U/i.test(cleaned) || /#EXT-X-TARGETDURATION|#EXT-X-STREAM-INF|#EXTINF:/i.test(cleaned);
+}
+
+export async function readProbeOrPlaylist(
+  response: globalThis.Response,
+  timeoutMs = 3_500
+): Promise<{ kind: 'hls' | 'mpegts' | 'invalid' | 'unknown'; playlistText?: string }> {
+  if (!response.body) return { kind: 'unknown' };
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let detectedKind: 'hls' | 'mpegts' | 'invalid' | 'unknown' | null = null;
+  let completedPlaylist = false;
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
   try {
     const readLoop = (async () => {
-      while (total < maxBytes) {
+      while (true) {
         const { value, done } = await reader.read();
-        if (done || !value || !value.length) break;
+        if (done) {
+          if (detectedKind === 'hls') completedPlaylist = true;
+          break;
+        }
+        if (!value || !value.length) continue;
         chunks.push(value);
         total += value.length;
-        if (total >= 189 && chunks[0][0] === 0x47) break;
-        const preview = Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '').trimStart();
-        if (preview.length >= 16 && (/^#EXTM3U/i.test(preview) || /^<!doctype|^<html|^\{/i.test(preview))) {
+
+        if (!detectedKind) {
+          if (total >= 189 && chunks[0][0] === 0x47) {
+            detectedKind = 'mpegts';
+            break;
+          }
+          const preview = Buffer.concat(chunks, Math.min(total, 1024));
+          const cls = classifyBuffer(preview);
+          if (cls === 'mpegts' || cls === 'invalid') {
+            detectedKind = cls;
+            break;
+          }
+          if (cls === 'hls') {
+            detectedKind = 'hls';
+            // Keep reading so small M3U8 playlists finish in 1 RTT without opening a second socket
+            continue;
+          }
+          if (total >= 2048) {
+            detectedKind = cls;
+            break;
+          }
+        } else if (detectedKind === 'hls' && total >= MAX_INITIAL_PLAYLIST_BYTES) {
           break;
         }
       }
@@ -355,72 +421,130 @@ async function readProbeSample(response: globalThis.Response, maxBytes = 2048, t
 
     await Promise.race([readLoop, deadline]);
   } catch {
-    // Return whatever sample bytes we collected before timeout/error.
+    // Return partial sample classification if timed out
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
     await reader.cancel().catch(() => {});
   }
 
-  return total > 0 ? Buffer.concat(chunks) : new Uint8Array(0);
+  if (total <= 0) return { kind: 'unknown' };
+  const fullBuf = Buffer.concat(chunks);
+  const kind = detectedKind || classifyBuffer(fullBuf.subarray(0, Math.min(fullBuf.length, 2048)));
+  if (kind === 'hls' && completedPlaylist && total < MAX_INITIAL_PLAYLIST_BYTES) {
+    const fullText = fullBuf.toString('utf8');
+    if (isValidM3u8Text(fullText)) {
+      return { kind: 'hls', playlistText: fullText };
+    }
+  }
+  return { kind };
 }
 
-function isValidM3u8Text(text: string): boolean {
-  const cleaned = text.replace(/^\uFEFF/, '').trimStart();
-  return /^#EXTM3U/i.test(cleaned) || /#EXT-X-TARGETDURATION|#EXT-X-STREAM-INF|#EXTINF:/i.test(cleaned);
+async function probeHlsCandidate(
+  candidate: { url: string; strategy: string },
+  headers: Record<string, string>,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<ProbeOutcome> {
+  try {
+    const { response, finalUrl } = await fetchWithSafeRedirects(
+      candidate.url,
+      headers,
+      {},
+      timeoutMs,
+      5,
+      signal
+    );
+    if (TOKEN_EXPIRED_STATUSES.has(response.status)) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+      return {
+        kind: 'invalid',
+        finalUrl,
+        strategy: candidate.strategy,
+        status: response.status,
+        tokenExpired: true,
+      };
+    }
+    if (!response.ok || !response.body) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+      return {
+        kind: 'invalid',
+        finalUrl,
+        strategy: candidate.strategy,
+        status: response.status,
+        tokenExpired: false,
+      };
+    }
+    const sampled = await readProbeOrPlaylist(response, Math.min(timeoutMs, 3_200));
+    return {
+      kind: sampled.kind,
+      finalUrl,
+      strategy: candidate.strategy,
+      status: response.status,
+      tokenExpired: false,
+      playlistText: sampled.playlistText,
+    };
+  } catch {
+    return {
+      kind: 'invalid',
+      finalUrl: candidate.url,
+      strategy: candidate.strategy,
+      status: 0,
+      tokenExpired: false,
+    };
+  }
 }
 
-async function resolveBestStreamUrl(
+async function raceFallbackHlsCandidates(
+  candidates: Array<{ url: string; strategy: string }>,
+  headers: Record<string, string>,
+  timeoutMs = 4_500
+): Promise<{ hlsWinner: ProbeOutcome | null; confirmedTsUrl: string | null }> {
+  if (!candidates.length) return { hlsWinner: null, confirmedTsUrl: null };
+  const batchController = new AbortController();
+  return new Promise((resolve) => {
+    let remaining = candidates.length;
+    let settled = false;
+    let confirmedTsUrl: string | null = null;
+
+    candidates.forEach((candidate) => {
+      void probeHlsCandidate(candidate, headers, timeoutMs, batchController.signal).then((out) => {
+        if (settled) return;
+        if (out.kind === 'hls') {
+          settled = true;
+          batchController.abort();
+          resolve({ hlsWinner: out, confirmedTsUrl });
+          return;
+        }
+        if (out.kind === 'mpegts' && !confirmedTsUrl) {
+          confirmedTsUrl = out.finalUrl;
+        }
+        remaining--;
+        if (remaining <= 0) {
+          settled = true;
+          resolve({ hlsWinner: null, confirmedTsUrl });
+        }
+      });
+    });
+  });
+}
+
+export async function resolveBestStreamUrl(
   rawUrl: string,
   portal: StalkerPortal,
   mediaType: StalkerMediaType,
-  hlsMode: boolean,
-  tokenlessMode = false
-): Promise<{ url: string; streamKind: 'hls' | 'mpegts' | 'file'; strategy: string }> {
+  hlsMode: boolean
+): Promise<ResolvedBestStream> {
   const lowerPath = rawUrl.split('?')[0].toLowerCase();
   if (mediaType !== 'itv' && /\.(mp4|mkv|avi|mov|webm)$/i.test(lowerPath)) {
-    return { url: rawUrl, streamKind: 'file', strategy: tokenlessMode ? 'tokenless-vod' : 'direct-vod' };
-  }
-
-  if (tokenlessMode) {
-    const cleanUrl = toTokenlessPlayUrl(rawUrl, mediaType, hlsMode);
-    const probeUrls = [cleanUrl];
-    if (hlsMode && mediaType === 'itv') {
-      const tsUrl = revertToTsIfLivePlay(cleanUrl);
-      if (tsUrl !== cleanUrl) probeUrls.push(tsUrl);
-    }
-    for (let i = 0; i < probeUrls.length; i++) {
-      const candidateUrl = probeUrls[i];
-      try {
-        const hdrs = buildTokenlessHeadersForTarget(portal, candidateUrl);
-        const { response, finalUrl } = await fetchWithSafeRedirects(candidateUrl, hdrs, {}, 6_000);
-        if (!response.ok || !response.body) continue;
-        const sample = await readProbeSample(response, 2048, 4_000);
-        if (!sample.length) continue;
-        const kind = classifyBuffer(sample);
-        if (kind === 'hls') {
-          return {
-            url: toTokenlessPlayUrl(finalUrl, mediaType, hlsMode),
-            streamKind: 'hls',
-            strategy: 'tokenless-hls',
-          };
-        }
-        if (kind === 'mpegts') {
-          return {
-            url: finalUrl,
-            streamKind: 'mpegts',
-            strategy: 'tokenless-mpegts',
-          };
-        }
-      } catch {
-        // Try fallback candidate if available
-      }
-    }
-    const looksHls = /\.m3u8?(\?|$)/i.test(cleanUrl) || /[?&]extension=m3u8(?:&|$)/i.test(cleanUrl);
-    return {
-      url: cleanUrl,
-      streamKind: looksHls ? 'hls' : mediaType === 'itv' ? 'mpegts' : 'file',
-      strategy: 'tokenless',
-    };
+    return { url: rawUrl, streamKind: 'file', strategy: 'direct-vod' };
   }
 
   if (/\.m3u8?(\?|$)/i.test(rawUrl) && !hlsMode) {
@@ -439,36 +563,68 @@ async function resolveBestStreamUrl(
     };
   }
 
-  const parsedOrigin = new URL(rawUrl).origin;
-  const cachedStrategy = hostStrategyCache.get(parsedOrigin);
+  let parsedOrigin = '';
+  try {
+    parsedOrigin = new URL(rawUrl).origin;
+  } catch {
+    parsedOrigin = '';
+  }
+  const cachedStrategy = parsedOrigin ? hostStrategyCache.get(parsedOrigin) : undefined;
   let candidates = buildHlsCandidates(rawUrl);
   if (cachedStrategy) {
     const preferred = candidates.filter((c) => c.strategy === cachedStrategy);
     const rest = candidates.filter((c) => c.strategy !== cachedStrategy);
     candidates = [...preferred, ...rest];
   }
+  candidates = candidates.slice(0, 6);
 
   let confirmedTsUrl: string | null = null;
+  let sawTokenExpired = false;
 
-  for (const candidate of candidates.slice(0, 7)) {
-    try {
-      const { response, finalUrl } = await fetchWithSafeRedirects(candidate.url, headers, {}, 6_500);
-      if (!response.ok || !response.body) {
-        continue;
+  if (candidates.length > 0) {
+    const primary = await probeHlsCandidate(candidates[0], headers, 4_500);
+    if (primary.kind === 'hls') {
+      if (parsedOrigin) hostStrategyCache.set(parsedOrigin, primary.strategy);
+      return {
+        url: primary.finalUrl,
+        streamKind: 'hls',
+        strategy: primary.strategy,
+        initialPlaylistText: primary.playlistText,
+        initialPlaylistUrl: primary.finalUrl,
+      };
+    }
+    if (primary.kind === 'mpegts') {
+      confirmedTsUrl = primary.finalUrl;
+    }
+    if (primary.tokenExpired) {
+      sawTokenExpired = true;
+      // Fast-fail auth/token expiration on primary candidate (401/403/410/458) so cachedHint refreshes immediately
+      if (primary.status === 401 || primary.status === 403 || primary.status === 410 || primary.status === 458) {
+        return {
+          url: revertToTsIfLivePlay(rawUrl),
+          streamKind: 'mpegts',
+          strategy: 'fallback-mpegts',
+          tokenExpired: true,
+        };
       }
-      const sample = await readProbeSample(response, 2048, 4_500);
-      if (!sample.length) continue;
+    }
 
-      const kind = classifyBuffer(sample);
-      if (kind === 'hls') {
-        hostStrategyCache.set(parsedOrigin, candidate.strategy);
-        return { url: finalUrl, streamKind: 'hls', strategy: candidate.strategy };
+    const rest = candidates.slice(1, 5);
+    if (rest.length > 0) {
+      const raced = await raceFallbackHlsCandidates(rest, headers, 4_500);
+      if (raced.hlsWinner) {
+        if (parsedOrigin) hostStrategyCache.set(parsedOrigin, raced.hlsWinner.strategy);
+        return {
+          url: raced.hlsWinner.finalUrl,
+          streamKind: 'hls',
+          strategy: raced.hlsWinner.strategy,
+          initialPlaylistText: raced.hlsWinner.playlistText,
+          initialPlaylistUrl: raced.hlsWinner.finalUrl,
+        };
       }
-      if (kind === 'mpegts' && !confirmedTsUrl) {
-        confirmedTsUrl = finalUrl;
+      if (!confirmedTsUrl && raced.confirmedTsUrl) {
+        confirmedTsUrl = raced.confirmedTsUrl;
       }
-    } catch {
-      // Try next HLS strategy
     }
   }
 
@@ -477,6 +633,7 @@ async function resolveBestStreamUrl(
     url: confirmedTsUrl || revertToTsIfLivePlay(rawUrl),
     streamKind: 'mpegts',
     strategy: confirmedTsUrl ? 'confirmed-mpegts' : 'fallback-mpegts',
+    tokenExpired: sawTokenExpired && !confirmedTsUrl,
   };
 }
 
@@ -540,30 +697,30 @@ export async function createStalkerHekSession(params: {
   streamId?: string;
   hlsMode: boolean;
   stalkerhekEnabled: boolean;
-  tokenlessMode?: boolean;
   cachedUpstreamUrl?: string;
 }): Promise<StalkerHekSession> {
   cleanupExpiredSessions();
 
-  const tokenlessMode = Boolean(params.tokenlessMode);
-  const effectiveStalkerhek = tokenlessMode ? false : Boolean(params.stalkerhekEnabled);
-  const cachedHint = tokenlessMode ? '' : (params.cachedUpstreamUrl || '').trim();
+  const effectiveStalkerhek = Boolean(params.stalkerhekEnabled);
+  const cachedHint = (params.cachedUpstreamUrl || '').trim();
   const canUseCached =
     /^https?:\/\//i.test(cachedHint) &&
     !/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::|\/|$)/i.test(cachedHint);
 
   let updatedPortal = params.portal;
-  let resolved: { url: string; streamKind: 'hls' | 'mpegts' | 'file'; strategy: string };
+  let resolved: ResolvedBestStream;
 
   if (canUseCached) {
     const cachedResolved = await resolveBestStreamUrl(
       cachedHint,
       updatedPortal,
       params.mediaType,
-      params.hlsMode,
-      false
+      params.hlsMode
     );
-    if (cachedResolved.strategy !== 'fallback-mpegts' || params.mediaType !== 'itv') {
+    const shouldRefreshCached =
+      cachedResolved.tokenExpired ||
+      (cachedResolved.strategy === 'fallback-mpegts' && params.mediaType === 'itv');
+    if (!shouldRefreshCached) {
       resolved = cachedResolved;
     } else {
       const linkRes = await createStreamLink({
@@ -579,8 +736,7 @@ export async function createStalkerHekSession(params: {
         linkRes.url,
         updatedPortal,
         params.mediaType,
-        params.hlsMode,
-        false
+        params.hlsMode
       );
     }
   } else {
@@ -591,15 +747,13 @@ export async function createStalkerHekSession(params: {
       seriesNumber: params.seriesNumber,
       streamId: params.streamId,
       preferM3u8: params.hlsMode,
-      tokenlessMode,
     });
     updatedPortal = linkRes.portal;
     resolved = await resolveBestStreamUrl(
       linkRes.url,
       updatedPortal,
       params.mediaType,
-      params.hlsMode,
-      tokenlessMode
+      params.hlsMode
     );
   }
 
@@ -613,10 +767,14 @@ export async function createStalkerHekSession(params: {
     streamId: params.streamId,
     hlsMode: params.hlsMode,
     stalkerhekEnabled: effectiveStalkerhek,
-    tokenlessMode,
     upstreamUrl: resolved.url,
     streamKind: resolved.streamKind,
     hlsStrategy: resolved.strategy,
+    initialPlaylistText: resolved.initialPlaylistText,
+    initialPlaylistUrl: resolved.initialPlaylistUrl,
+    initialPlaylistExpiresAt: resolved.initialPlaylistText
+      ? Date.now() + INITIAL_PLAYLIST_CACHE_TTL_MS
+      : undefined,
     lastActivityAt: Date.now(),
     lastLinkRefreshedAt: 0,
     createdAt: Date.now(),
@@ -660,9 +818,6 @@ export function getStalkerHekStats() {
 }
 
 async function refreshSessionLinkIfNeeded(session: StalkerHekSession): Promise<boolean> {
-  if (session.tokenlessMode) {
-    return false;
-  }
   if (session.refreshPromise) {
     return session.refreshPromise;
   }
@@ -684,6 +839,11 @@ async function refreshSessionLinkIfNeeded(session: StalkerHekSession): Promise<b
       session.upstreamUrl = resolved.url;
       session.streamKind = resolved.streamKind;
       session.hlsStrategy = resolved.strategy;
+      session.initialPlaylistText = resolved.initialPlaylistText;
+      session.initialPlaylistUrl = resolved.initialPlaylistUrl;
+      session.initialPlaylistExpiresAt = resolved.initialPlaylistText
+        ? Date.now() + INITIAL_PLAYLIST_CACHE_TTL_MS
+        : undefined;
       session.lastLinkRefreshedAt = Date.now();
       return true;
     } catch {
@@ -711,6 +871,31 @@ export async function handleIndexPlaylist(req: Request, res: Response): Promise<
     res.status(404).send('StalkerHek session expired or not found');
     return;
   }
+
+  // Fast path: serve the already-downloaded initial playlist captured during stream probing (eliminates 2nd upstream GET)
+  if (
+    session.initialPlaylistText &&
+    session.initialPlaylistExpiresAt &&
+    Date.now() <= session.initialPlaylistExpiresAt &&
+    isValidM3u8Text(session.initialPlaylistText)
+  ) {
+    const cachedText = session.initialPlaylistText;
+    const baseUrl = session.initialPlaylistUrl || session.upstreamUrl;
+    session.initialPlaylistText = undefined;
+    session.initialPlaylistUrl = undefined;
+    session.initialPlaylistExpiresAt = undefined;
+    session.lastActivityAt = Date.now();
+    const { sub, seg } = getBasePrefix(req, session.id);
+    const rewritten = rewriteM3u8Playlist(cachedText, baseUrl, sub, seg);
+    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.status(200).send(rewritten);
+    return;
+  }
+  session.initialPlaylistText = undefined;
+  session.initialPlaylistUrl = undefined;
+  session.initialPlaylistExpiresAt = undefined;
 
   let result: { response: globalThis.Response; finalUrl: string };
   let text = '';
@@ -763,12 +948,6 @@ function buildMediaHeadersForTarget(
   targetUrl: string,
   extraHeaders: Record<string, string> = {}
 ): Record<string, string> {
-  if (session.tokenlessMode) {
-    return {
-      ...buildTokenlessHeadersForTarget(session.portal, targetUrl),
-      ...extraHeaders,
-    };
-  }
   let samePortalHost = true;
   try {
     const portalHost = new URL(session.portal.endpointUrl || session.portal.portalUrl).hostname;

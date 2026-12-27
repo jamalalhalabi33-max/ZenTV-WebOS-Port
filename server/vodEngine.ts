@@ -7,7 +7,6 @@ import {
   assertSafeExternalUrl,
   authenticatePortal,
   buildPortalHeaders,
-  buildTokenlessHeadersForTarget,
   cleanCommandPrefix,
   extractPortalOrigin,
   getOrderedList,
@@ -15,11 +14,7 @@ import {
   sameRootDomain,
 } from './stalkerEngine.ts';
 import { rewriteM3u8Playlist } from './stalkerhekProxy.ts';
-import {
-  isPlayPhpEndpoint,
-  toTokenlessPlayUrl,
-  tryDecodeBase64Command,
-} from '../src/lib/stalkerCompat.ts';
+import { tryDecodeBase64Command } from '../src/lib/stalkerCompat.ts';
 import {
   applyFreshTokenParamsToUrl,
   buildVodSyntheticCmdCandidates,
@@ -64,7 +59,6 @@ export interface VodSession {
   mediaType: Exclude<StalkerMediaType, 'itv'>;
   cmd: string;
   directOnly: boolean;
-  tokenlessMode?: boolean;
   movieId?: string;
   seriesNumber?: number;
   streamId?: string;
@@ -471,28 +465,14 @@ export async function createVodSession(params: {
   containerExtension?: string;
   categoryId?: string;
   forceFresh?: boolean;
-  tokenlessMode?: boolean;
 }): Promise<VodSession> {
   cleanupExpiredVodSessions();
 
-  const tokenlessMode = Boolean(params.tokenlessMode);
   const directClean = (params.directUrl || '').trim();
   const isDirect = Boolean(directClean && /^https?:\/\//i.test(directClean));
-  const rawDecodedCmd = tokenlessMode
-    ? tryDecodeBase64Command(params.cmd || '') || (params.cmd || '')
-    : params.cmd || '';
-  const rawCmdClean = cleanCommandPrefix(rawDecodedCmd);
-  const isDirectTokenlessPlayPhp = Boolean(
-    tokenlessMode &&
-      !isDirect &&
-      rawCmdClean &&
-      isPlayPhpEndpoint(rawCmdClean) &&
-      /^https?:\/\//i.test(rawCmdClean)
-  );
   const cachedClean = (params.cachedUpstreamUrl || '').trim();
   const canUseCached = Boolean(
     !isDirect &&
-      !tokenlessMode &&
       !params.forceFresh &&
       cachedClean &&
       isValidResolvedVodUrl(cachedClean)
@@ -506,12 +486,6 @@ export async function createVodSession(params: {
   if (isDirect) {
     await assertSafeExternalUrl(directClean);
     resolvedUrl = repairPlayEndpointUrl(directClean, params.portal.macAddress || '', params.streamId || '', false);
-    if (tokenlessMode) resolvedUrl = toTokenlessPlayUrl(resolvedUrl, params.mediaType, false);
-    streamKind = /\.m3u8?(\?|$)/i.test(resolvedUrl) ? 'hls' : 'file';
-  } else if (isDirectTokenlessPlayPhp) {
-    await assertSafeExternalUrl(rawCmdClean);
-    resolvedUrl = repairPlayEndpointUrl(rawCmdClean, params.portal.macAddress || '', params.streamId || '', false);
-    resolvedUrl = toTokenlessPlayUrl(resolvedUrl, params.mediaType, false);
     streamKind = /\.m3u8?(\?|$)/i.test(resolvedUrl) ? 'hls' : 'file';
   } else if (canUseCached) {
     await assertSafeExternalUrl(cachedClean);
@@ -529,7 +503,7 @@ export async function createVodSession(params: {
       categoryId: params.categoryId,
       forceNewHandshake: Boolean(params.forceFresh),
     });
-    resolvedUrl = tokenlessMode ? toTokenlessPlayUrl(resolved.url, params.mediaType, false) : resolved.url;
+    resolvedUrl = resolved.url;
     streamKind = /\.m3u8?(\?|$)/i.test(resolvedUrl) ? 'hls' : resolved.streamKind;
     subtitleUrl = resolved.subtitleUrl;
     updatedPortal = resolved.portal;
@@ -543,7 +517,6 @@ export async function createVodSession(params: {
     mediaType: params.mediaType,
     cmd: params.cmd || directClean,
     directOnly: isDirect,
-    tokenlessMode,
     movieId: params.movieId,
     seriesNumber: params.seriesNumber,
     streamId: params.streamId,
@@ -573,21 +546,7 @@ export async function createVodSession(params: {
 
 function buildEffectiveVodHeaders(session: VodSession, targetUrl: string, rangeHeader?: string): Record<string, string> {
   let headers: Record<string, string>;
-  if (session.tokenlessMode) {
-    if (session.useOriginalHeaders && !session.directOnly) {
-      headers = buildTokenlessHeadersForTarget(session.portal, targetUrl);
-    } else {
-      headers = {
-        'User-Agent': DEFAULT_BROWSER_UA,
-        Accept: '*/*',
-        'Accept-Language': 'en-US,en;q=0.9',
-      };
-      if (!session.directOnly && session.portal.portalUrl) {
-        const tokenless = buildTokenlessHeadersForTarget(session.portal, targetUrl);
-        if (tokenless.Cookie) headers.Cookie = tokenless.Cookie;
-      }
-    }
-  } else if (session.useOriginalHeaders && !session.directOnly) {
+  if (session.useOriginalHeaders && !session.directOnly) {
     headers = buildPortalHeaders(session.portal, session.portal.lastToken);
   } else {
     headers = {
@@ -691,7 +650,7 @@ async function fetchVodWithRedirects(
 }
 
 async function refreshVodSession(session: VodSession, failedGen?: number): Promise<boolean> {
-  if (session.directOnly || session.tokenlessMode) return false;
+  if (session.directOnly) return false;
   const targetGen = failedGen !== undefined ? failedGen : session.tokenCoalescer.getGeneration();
 
   return session.tokenCoalescer.runForDeadGeneration(targetGen, async () => {
@@ -737,7 +696,7 @@ async function openVodUpstreamWithRecovery(
   for (let attempt = 1; attempt <= 6; attempt++) {
     if (signal.aborted) return null;
 
-    if (forceRefreshBeforeFirst && !didPreRefresh && !session.directOnly && !session.tokenlessMode) {
+    if (forceRefreshBeforeFirst && !didPreRefresh && !session.directOnly) {
       didPreRefresh = true;
       const deadGen = session.tokenCoalescer.getGeneration();
       await refreshVodSession(session, deadGen);

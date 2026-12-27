@@ -12,14 +12,10 @@ import type {
 } from '../src/types.ts';
 import { STB_PROFILES } from '../src/types.ts';
 import {
-  buildTokenlessStreamHeaders,
   extractExpirationFromJson,
   isDeviceProfileRejectedBody,
   isHostUnreachableError,
-  isPlayPhpEndpoint,
   parseRetryAfterMs,
-  toTokenlessPlayUrl,
-  tryDecodeBase64Command,
 } from '../src/lib/stalkerCompat.ts';
 
 export interface PortalAuthResult {
@@ -93,6 +89,10 @@ function isPrivateOrBlockedIp(ip: string): boolean {
   return false;
 }
 
+const DNS_SAFETY_CACHE_TTL_MS = 60_000;
+const DNS_SAFETY_CACHE_MAX = 512;
+const dnsSafetyCache = new Map<string, { restricted: boolean; expiresAt: number }>();
+
 export async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
   let parsed: URL;
   try {
@@ -115,9 +115,24 @@ export async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
   if (net.isIP(hostname) && isPrivateOrBlockedIp(hostname)) {
     throw new Error('Access to loopback or link-local addresses is blocked.');
   }
+
+  const now = Date.now();
+  const cached = dnsSafetyCache.get(hostname);
+  if (cached && now < cached.expiresAt) {
+    if (cached.restricted) {
+      throw new Error('Target host resolves to a restricted address.');
+    }
+    return parsed;
+  }
+
   try {
     const resolved = await dns.lookup(hostname, { all: true, verbatim: false });
-    if (resolved.some((entry) => isPrivateOrBlockedIp(entry.address))) {
+    const isRestricted = resolved.some((entry) => isPrivateOrBlockedIp(entry.address));
+    if (dnsSafetyCache.size >= DNS_SAFETY_CACHE_MAX) {
+      dnsSafetyCache.clear();
+    }
+    dnsSafetyCache.set(hostname, { restricted: isRestricted, expiresAt: now + DNS_SAFETY_CACHE_TTL_MS });
+    if (isRestricted) {
       throw new Error('Target host resolves to a restricted address.');
     }
   } catch (err) {
@@ -277,35 +292,6 @@ export function buildPortalHeaders(
     headers.Authorization = `Bearer ${token}`;
   }
   return headers;
-}
-
-export function buildTokenlessHeadersForTarget(
-  portal: Pick<StalkerPortal, 'macAddress' | 'portalUrl' | 'endpointUrl' | 'stbModel'>,
-  targetUrl?: string | null
-): Record<string, string> {
-  const profile = getStbProfile(portal.stbModel);
-  const mac = normalizeMac(portal.macAddress) || portal.macAddress.trim();
-  let portalHost = '';
-  let targetHost = '';
-  try {
-    portalHost = new URL(portal.endpointUrl || portal.portalUrl).hostname;
-  } catch {
-    portalHost = '';
-  }
-  if (targetUrl) {
-    try {
-      targetHost = new URL(targetUrl).hostname;
-    } catch {
-      targetHost = '';
-    }
-  }
-  return buildTokenlessStreamHeaders({
-    userAgent: profile.userAgent,
-    xUserAgent: profile.xUserAgent,
-    macAddress: mac,
-    portalHost,
-    targetHost,
-  });
 }
 
 export function cleanCommandPrefix(rawCmd: string): string {
@@ -1072,23 +1058,10 @@ export async function createStreamLink(params: {
   seriesNumber?: number;
   streamId?: string;
   preferM3u8?: boolean;
-  tokenlessMode?: boolean;
 }): Promise<{ url: string; portal: StalkerPortal }> {
   let activePortal = params.portal;
   const rawTrimmed = (params.cmd || '').trim();
-  const decodedTokenlessCmd = params.tokenlessMode
-    ? tryDecodeBase64Command(rawTrimmed) || rawTrimmed
-    : rawTrimmed;
-  const stripped = cleanCommandPrefix(decodedTokenlessCmd);
-
-  // Tokenless fast path: if cmd (or base64-decoded cmd) already carries a /play/*.php template URL,
-  // strip tokens immediately without network handshake (1:1 Android StalkerPortalClient.kt:3542).
-  if (params.tokenlessMode && stripped && isPlayPhpEndpoint(stripped) && /^https?:\/\//i.test(stripped)) {
-    return {
-      url: toTokenlessPlayUrl(stripped, params.mediaType, Boolean(params.preferM3u8)),
-      portal: activePortal,
-    };
-  }
+  const stripped = cleanCommandPrefix(rawTrimmed);
 
   if (!activePortal.lastToken || !activePortal.endpointUrl) {
     const auth = await authenticatePortal(activePortal);
@@ -1188,11 +1161,6 @@ export async function createStreamLink(params: {
       }
     }
   }
-
-  if (params.tokenlessMode) {
-    resolvedUrl = toTokenlessPlayUrl(resolvedUrl, params.mediaType, Boolean(params.preferM3u8));
-  }
-
   return { url: resolvedUrl, portal: activePortal };
 }
 

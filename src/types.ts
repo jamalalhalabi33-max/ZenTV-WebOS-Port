@@ -173,7 +173,6 @@ export interface WatchProgressEntry {
 export interface AppSettings {
   playerEngine: PlayerEngine;
   stalkerhekEnabled: boolean;
-  tokenlessPlaybackEnabled: boolean;
   hlsModeEnabled: boolean;
   matchSourceMode: MatchSourceMode;
   beinFavoriteCategoryId: string;

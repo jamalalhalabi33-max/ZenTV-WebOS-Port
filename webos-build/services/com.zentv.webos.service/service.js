@@ -22,6 +22,11 @@ const PROXY_PORT = 17788;
 const REQUEST_TIMEOUT_MS = 18000;
 const SESSION_TTL_MS = 60 * 60 * 1000;
 const LINK_REFRESH_COOLDOWN_MS = 2000;
+const INITIAL_PLAYLIST_CACHE_TTL_MS = 10000;
+const MAX_INITIAL_PLAYLIST_BYTES = 262144;
+
+const httpKeepAliveAgent = new http.Agent({ keepAlive: true, maxSockets: 24 });
+const httpsKeepAliveAgent = new https.Agent({ keepAlive: true, maxSockets: 24, rejectUnauthorized: false });
 
 function isTokenExpiredStatus(status) {
   return status === 401 || status === 403 || status === 404 || status === 410 || status === 458;
@@ -902,21 +907,7 @@ function resolveVodPlaybackUrlWebOs(opts) {
 
 function buildEffectiveVodHeadersWebOs(session, targetUrl, rangeHdr) {
   let headers;
-  if (session.tokenlessMode) {
-    if (session.useOriginalHeaders && !session.directOnly) {
-      headers = buildTokenlessHeadersForTargetWebOs(session.portal, targetUrl);
-    } else {
-      headers = {
-        'User-Agent': VOD_BROWSER_UA,
-        Accept: '*/*',
-        'Accept-Language': 'en-US,en;q=0.9',
-      };
-      if (!session.directOnly && session.portal && session.portal.portalUrl) {
-        const tl = buildTokenlessHeadersForTargetWebOs(session.portal, targetUrl);
-        if (tl.Cookie) headers.Cookie = tl.Cookie;
-      }
-    }
-  } else if (session.useOriginalHeaders && !session.directOnly) {
+  if (session.useOriginalHeaders && !session.directOnly) {
     headers = buildPortalHeaders(session.portal, session.portal.lastToken);
   } else {
     headers = {
@@ -951,7 +942,8 @@ function vodRawRequest(targetUrl, method, headers, timeoutMs, maxRedirects, onRe
     }
     const reqHeaders = Object.assign({}, headers);
     const hitPlay = isPlayPhpUrlWebOs(targetUrl) || String(targetUrl).toLowerCase().indexOf('/play/') !== -1;
-    if (!isUsingCachedFinal && curHop === 0 && hitPlay) {
+    const forceClose = !isUsingCachedFinal && curHop === 0 && hitPlay;
+    if (forceClose) {
       reqHeaders.Connection = 'close';
     } else {
       reqHeaders.Connection = 'keep-alive';
@@ -967,6 +959,7 @@ function vodRawRequest(targetUrl, method, headers, timeoutMs, maxRedirects, onRe
         path: parsed.path || '/',
         method: method || 'GET',
         headers: reqHeaders,
+        agent: forceClose ? false : (parsed.protocol === 'https:' ? httpsKeepAliveAgent : httpKeepAliveAgent),
         timeout: timeoutMs || 25000,
         rejectUnauthorized: false,
       },
@@ -997,7 +990,7 @@ function vodRawRequest(targetUrl, method, headers, timeoutMs, maxRedirects, onRe
 }
 
 function refreshVodSessionForGenWebOs(session, failedGen) {
-  if (session.directOnly || session.tokenlessMode) return Promise.resolve(false);
+  if (session.directOnly) return Promise.resolve(false);
   const currentGen = Number(session.tokenGeneration || 0);
   if (failedGen < currentGen) {
     return Promise.resolve(true);
@@ -1051,7 +1044,7 @@ function openVodUpstreamWithRecoveryWebOs(session, method, rangeHdr, state, isOp
     if (state.aborted || attempt > 6) {
       return Promise.resolve(lastResult);
     }
-    if (forceRefreshBeforeFirst && !forcedRefreshDone && !session.directOnly && !session.tokenlessMode) {
+    if (forceRefreshBeforeFirst && !forcedRefreshDone && !session.directOnly) {
       forcedRefreshDone = true;
       const genBefore = Number(session.tokenGeneration || 0);
       return refreshVodSessionForGenWebOs(session, genBefore).then(function (ok) {
@@ -1348,117 +1341,6 @@ function paceHostRequest(rawUrl) {
   });
 }
 
-function isPlayPhpEndpoint(rawUrl) {
-  return /\/play\/(?:live|movie|series)\.php|\/play\/[^?#]*\.php/i.test(String(rawUrl || '').trim());
-}
-
-function toTokenlessPlayUrl(rawUrl, mediaType, preferLiveM3u8) {
-  const trimmed = String(rawUrl || '').trim();
-  if (!trimmed || !isPlayPhpEndpoint(trimmed)) return trimmed;
-  const qIdx = trimmed.indexOf('?');
-  if (qIdx < 0) return trimmed;
-  const base = trimmed.slice(0, qIdx);
-  const afterQ = trimmed.slice(qIdx + 1);
-  const hashIdx = afterQ.indexOf('#');
-  const rawQuery = hashIdx >= 0 ? afterQ.slice(0, hashIdx) : afterQ;
-  const fragment = hashIdx >= 0 ? afterQ.slice(hashIdx) : '';
-
-  const entries = [];
-  const idxMap = Object.create(null);
-  if (rawQuery.trim()) {
-    const pairs = rawQuery.split('&');
-    for (let i = 0; i < pairs.length; i++) {
-      const pair = pairs[i];
-      if (!pair) continue;
-      const eq = pair.indexOf('=');
-      const k = (eq >= 0 ? pair.slice(0, eq) : pair).trim();
-      const v = (eq >= 0 ? pair.slice(eq + 1) : '').trim();
-      if (!k) continue;
-      const lk = k.toLowerCase();
-      if (lk === 'play_token' || lk === 'token') continue;
-      if (idxMap[lk] !== undefined) {
-        entries[idxMap[lk]] = [k, v];
-      } else {
-        idxMap[lk] = entries.length;
-        entries.push([k, v]);
-      }
-    }
-  }
-  const isLive = base.toLowerCase().indexOf('/play/live.php') !== -1 || mediaType === 'itv';
-  if (isLive && preferLiveM3u8) {
-    const extIdx = idxMap.extension;
-    const curExt = extIdx !== undefined ? entries[extIdx][1].toLowerCase() : '';
-    if (!curExt || curExt === 'null' || curExt === 'undefined' || curExt === 'hls' || curExt === 'ts') {
-      if (extIdx !== undefined) entries[extIdx][1] = 'm3u8';
-      else entries.push(['extension', 'm3u8']);
-    }
-  }
-  const rebuilt = entries.map(function (kv) {
-    return kv[0].toLowerCase() === 'mac' ? kv[0] + '=' + kv[1] : kv[0] + '=' + kv[1].replace(/ /g, '%20');
-  }).join('&');
-  return rebuilt ? base + '?' + rebuilt + fragment : base + fragment;
-}
-
-function tryDecodeBase64CommandWebOs(raw) {
-  const trimmed = String(raw || '').trim();
-  if (trimmed.length < 12 || trimmed.indexOf(' ') !== -1 || trimmed.indexOf('://') !== -1) return null;
-  if (!/^[A-Za-z0-9+/=_-]+$/.test(trimmed)) return null;
-  try {
-    let norm = trimmed.replace(/-/g, '+').replace(/_/g, '/');
-    const pad = (4 - (norm.length % 4)) % 4;
-    for (let i = 0; i < pad; i++) norm += '=';
-    const decoded = Buffer.from(norm, 'base64').toString('utf8').trim();
-    if (!decoded) return null;
-    if (decoded.charAt(0) === '{') {
-      const obj = JSON.parse(decoded);
-      const keys = ['cmd', 'url', 'stream_url', 'src', 'link', 'file'];
-      for (let j = 0; j < keys.length; j++) {
-        const val = obj && obj[keys[j]];
-        if (typeof val === 'string') {
-          const clean = val.trim();
-          if (clean && clean.toLowerCase() !== 'null') return clean;
-        }
-      }
-      return null;
-    }
-    const lower = decoded.toLowerCase();
-    const hints = ['http://', 'https://', 'rtsp://', 'rtmp://', 'udp://', 'rtp://', 'mms://'];
-    for (let k = 0; k < hints.length; k++) {
-      if (lower.indexOf(hints[k]) !== -1) return decoded;
-    }
-    if (decoded.charAt(0) === '/') return decoded;
-    return null;
-  } catch (_e) {
-    return null;
-  }
-}
-
-function buildTokenlessHeadersForTargetWebOs(portal, targetUrl) {
-  const profile = getStbProfile(portal && portal.stbModel);
-  const headers = {
-    'User-Agent': profile.userAgent,
-    'X-User-Agent': profile.xUserAgent,
-    Accept: '*/*',
-  };
-  let pHost = '';
-  let tHost = '';
-  try {
-    pHost = String(urlMod.parse((portal && (portal.endpointUrl || portal.portalUrl)) || '').hostname || '').toLowerCase().replace(/\.$/, '');
-  } catch (_e) {}
-  if (targetUrl) {
-    try {
-      tHost = String(urlMod.parse(targetUrl).hostname || '').toLowerCase().replace(/\.$/, '');
-    } catch (_e) {}
-  }
-  const isSameHost = !pHost || !tHost || pHost === tHost;
-  const rawMac = (portal && portal.macAddress) ? String(portal.macAddress) : '';
-  const cleanMac = normalizeMac(rawMac) || rawMac.trim();
-  if (isSameHost && cleanMac) {
-    headers.Cookie = 'mac=' + cleanMac.replace(/[\r\n]/g, '') + '; stb_lang=en; timezone=UTC';
-  }
-  return headers;
-}
-
 function formatDdMmYyyy(day, month, year) {
   if (year < 2000 || year > 2150 || month < 1 || month > 12 || day < 1) return null;
   let maxDay = 31;
@@ -1610,7 +1492,7 @@ function rewriteHttpsToHttpUrl(rawUrl) {
   return 'http://' + p.hostname + (p.path || '/');
 }
 
-function singleRawRequest(targetUrl, headers, timeoutMs) {
+function singleRawRequest(targetUrl, headers, timeoutMs, onReqCreated) {
   return new Promise(function (resolve, reject) {
     const parsed = urlMod.parse(targetUrl);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -1625,6 +1507,7 @@ function singleRawRequest(targetUrl, headers, timeoutMs) {
         path: parsed.path || '/',
         method: 'GET',
         headers: headers,
+        agent: parsed.protocol === 'https:' ? httpsKeepAliveAgent : httpKeepAliveAgent,
         timeout: timeoutMs || REQUEST_TIMEOUT_MS,
         rejectUnauthorized: false,
       },
@@ -1632,6 +1515,7 @@ function singleRawRequest(targetUrl, headers, timeoutMs) {
         resolve({ res: res, parsed: parsed, finalUrl: targetUrl });
       }
     );
+    if (typeof onReqCreated === 'function') onReqCreated(req);
     req.on('timeout', function () {
       req.destroy(new Error('Request timed out'));
     });
@@ -1640,7 +1524,7 @@ function singleRawRequest(targetUrl, headers, timeoutMs) {
   });
 }
 
-function rawRequest(targetUrl, headers, timeoutMs, maxRedirects) {
+function rawRequest(targetUrl, headers, timeoutMs, maxRedirects, onReqCreated) {
   const left = maxRedirects == null ? 5 : maxRedirects;
   const parsedOrig = urlMod.parse(targetUrl);
   const canFallback = isEligibleHttpsFallback(parsedOrig);
@@ -1660,18 +1544,18 @@ function rawRequest(targetUrl, headers, timeoutMs, maxRedirects) {
     ? Math.min(timeoutMs || REQUEST_TIMEOUT_MS, 3500)
     : (timeoutMs || REQUEST_TIMEOUT_MS);
 
-  return singleRawRequest(fetchUrl, headers, firstTimeout)
+  return singleRawRequest(fetchUrl, headers, firstTimeout, onReqCreated)
     .catch(function (err) {
       if (usingDowngraded) {
         clearHostHttpsDowngraded(curHost);
-        return singleRawRequest(targetUrl, headers, timeoutMs || REQUEST_TIMEOUT_MS).catch(function () {
+        return singleRawRequest(targetUrl, headers, timeoutMs || REQUEST_TIMEOUT_MS, onReqCreated).catch(function () {
           throw err;
         });
       }
       if (canFallback && shouldFallbackHttpsError(err)) {
         const httpUrl = rewriteHttpsToHttpUrl(targetUrl);
         if (!httpUrl) throw err;
-        return singleRawRequest(httpUrl, headers, Math.min(timeoutMs || REQUEST_TIMEOUT_MS, 5000))
+        return singleRawRequest(httpUrl, headers, Math.min(timeoutMs || REQUEST_TIMEOUT_MS, 5000), onReqCreated)
           .then(function (okOut) {
             markHostHttpsDowngraded(curHost);
             return okOut;
@@ -1698,7 +1582,7 @@ function rawRequest(targetUrl, headers, timeoutMs, maxRedirects) {
           delete nextHeaders.Authorization;
           delete nextHeaders.Referer;
         }
-        return rawRequest(nextUrl, nextHeaders, timeoutMs, left - 1);
+        return rawRequest(nextUrl, nextHeaders, timeoutMs, left - 1, onReqCreated);
       }
       return { res: res, finalUrl: out.finalUrl };
     });
@@ -1926,16 +1810,9 @@ function isValidM3u8(text) {
   return /^#EXTM3U/i.test(cleaned) || /#EXT-X-TARGETDURATION|#EXT-X-STREAM-INF|#EXTINF:/i.test(cleaned);
 }
 
-function createStreamLink(portal, mediaType, cmd, seriesNumber, streamId, preferM3u8, tokenlessMode) {
+function createStreamLink(portal, mediaType, cmd, seriesNumber, streamId, preferM3u8) {
   const rawCmd = String(cmd || '').trim();
-  const decodedTokenless = tokenlessMode ? (tryDecodeBase64CommandWebOs(rawCmd) || rawCmd) : rawCmd;
-  const directStripped = cleanCmd(decodedTokenless);
-  if (tokenlessMode && directStripped && isPlayPhpEndpoint(directStripped) && /^https?:\/\//i.test(directStripped)) {
-    return Promise.resolve({
-      url: toTokenlessPlayUrl(directStripped, mediaType, Boolean(preferM3u8)),
-      portal: portal,
-    });
-  }
+  const directStripped = cleanCmd(rawCmd);
 
   function attempt(p, forcedStorage, includeChId) {
     const qp = [
@@ -1961,7 +1838,6 @@ function createStreamLink(portal, mediaType, cmd, seriesNumber, streamId, prefer
         cleaned += (cleaned.indexOf('?') >= 0 ? '&' : '?') + 'play_token=' + encodeURIComponent(playToken);
       }
       if (mediaType === 'itv') cleaned = repairPlayUrl(cleaned, p.macAddress, streamId || '', Boolean(preferM3u8));
-      if (tokenlessMode) cleaned = toTokenlessPlayUrl(cleaned, mediaType, Boolean(preferM3u8));
       return { url: cleaned, portal: p };
     });
   }
@@ -1977,10 +1853,9 @@ function createStreamLink(portal, mediaType, cmd, seriesNumber, streamId, prefer
           return attempt(refreshed.portal, 'undefined', true);
         }).catch(function () {
           if (/^https?:\/\//i.test(directStripped) && directStripped.indexOf('localhost/ch/') === -1) {
-            let fallbackUrl = mediaType === 'itv'
+            const fallbackUrl = mediaType === 'itv'
               ? repairPlayUrl(directStripped, auth.portal.macAddress, streamId || '', Boolean(preferM3u8))
               : directStripped;
-            if (tokenlessMode) fallbackUrl = toTokenlessPlayUrl(fallbackUrl, mediaType, Boolean(preferM3u8));
             return { url: fallbackUrl, portal: auth.portal };
           }
           throw firstErr;
@@ -2038,25 +1913,41 @@ function buildHlsCandidates(rawUrl) {
   return out;
 }
 
-function probeStreamKind(targetUrl, headers, maxTimeoutMs) {
-  const reqTimeout = Math.max(1000, Math.min(3500, maxTimeoutMs || 3500));
-  const readTimeout = Math.max(800, Math.min(2500, reqTimeout));
-  return rawRequest(targetUrl, headers, reqTimeout, 5).then(function (out) {
+function probeStreamKind(targetUrl, headers, maxTimeoutMs, cancelToken) {
+  const reqTimeout = Math.max(1000, Math.min(4500, maxTimeoutMs || 4500));
+  const readTimeout = Math.max(900, Math.min(3200, reqTimeout));
+  if (cancelToken && cancelToken.aborted) {
+    return Promise.resolve({ kind: 'invalid', status: 0, finalUrl: targetUrl, playlistText: null });
+  }
+  return rawRequest(targetUrl, headers, reqTimeout, 5, function (req) {
+    if (cancelToken) {
+      cancelToken.reqs.push(req);
+      if (cancelToken.aborted) {
+        try { req.destroy(); } catch (_e) {}
+      }
+    }
+  }).then(function (out) {
     return new Promise(function (resolve) {
-      if (out.res.statusCode < 200 || out.res.statusCode >= 300) {
+      const status = out.res.statusCode || 0;
+      if (status < 200 || status >= 300 || (cancelToken && cancelToken.aborted)) {
         out.res.resume();
-        return resolve({ kind: 'invalid', finalUrl: out.finalUrl });
+        return resolve({ kind: 'invalid', status: status, finalUrl: out.finalUrl, playlistText: null });
       }
       const enc = String((out.res.headers && out.res.headers['content-encoding']) || '').toLowerCase();
       const chunks = [];
       let total = 0;
       let done = false;
-      function finish(kind) {
+      let detectedHls = false;
+      let endedNaturally = false;
+
+      function finish(kind, playlistText) {
         if (done) return;
         done = true;
         clearTimeout(t);
-        try { out.res.destroy(); } catch (_e) {}
-        resolve({ kind: kind, finalUrl: out.finalUrl });
+        if (!endedNaturally) {
+          try { out.res.destroy(); } catch (_e) {}
+        }
+        resolve({ kind: kind, status: status, finalUrl: out.finalUrl, playlistText: playlistText || null });
       }
       function classifyBuffer(buf) {
         if (buf.length > 0 && buf[0] === 0x47 && (buf.length < 189 || buf[188] === 0x47)) {
@@ -2076,10 +1967,22 @@ function probeStreamKind(targetUrl, headers, maxTimeoutMs) {
       function finishWithDecode() {
         const buf = total > 0 ? Buffer.concat(chunks) : Buffer.alloc(0);
         if (!isCompressed(buf)) {
-          return finish(classifyBuffer(buf));
+          const kind = detectedHls ? 'hls' : classifyBuffer(buf);
+          let plText = null;
+          if (kind === 'hls' && endedNaturally && total < MAX_INITIAL_PLAYLIST_BYTES) {
+            const txt = buf.toString('utf8');
+            if (isValidM3u8(txt)) plText = txt;
+          }
+          return finish(kind, plText);
         }
         decompressBody(buf, enc).then(function (decoded) {
-          finish(classifyBuffer(decoded));
+          const kind = classifyBuffer(decoded);
+          let plText = null;
+          if (kind === 'hls' && endedNaturally && decoded.length < MAX_INITIAL_PLAYLIST_BYTES) {
+            const txt = decoded.toString('utf8');
+            if (isValidM3u8(txt)) plText = txt;
+          }
+          finish(kind, plText);
         });
       }
       const t = setTimeout(function () {
@@ -2087,67 +1990,90 @@ function probeStreamKind(targetUrl, headers, maxTimeoutMs) {
       }, readTimeout);
 
       out.res.on('data', function (chunk) {
+        if (done) return;
+        if (cancelToken && cancelToken.aborted) {
+          return finish('invalid', null);
+        }
         chunks.push(chunk);
         total += chunk.length;
         const buf = Buffer.concat(chunks);
         if (isCompressed(buf)) {
-          if (total >= 8192) finishWithDecode();
+          if (total >= MAX_INITIAL_PLAYLIST_BYTES) finishWithDecode();
           return;
         }
-        const k = classifyBuffer(buf);
-        if (k === 'hls' || k === 'mpegts' || k === 'invalid' || total >= 2048) {
-          finish(k);
+        if (!detectedHls) {
+          const k = classifyBuffer(buf);
+          if (k === 'hls') {
+            detectedHls = true;
+            if (total >= MAX_INITIAL_PLAYLIST_BYTES) finish('hls', null);
+            return;
+          }
+          if (k === 'mpegts' || k === 'invalid' || total >= 2048) {
+            finish(k, null);
+          }
+        } else if (total >= MAX_INITIAL_PLAYLIST_BYTES) {
+          finish('hls', null);
         }
       });
       out.res.on('end', function () {
+        endedNaturally = true;
         finishWithDecode();
       });
       out.res.on('error', function () {
-        finish('invalid');
+        finish('invalid', null);
       });
     });
   }).catch(function () {
-    return { kind: 'invalid', finalUrl: targetUrl };
+    return { kind: 'invalid', status: 0, finalUrl: targetUrl, playlistText: null };
   });
 }
 
-function resolveBestStream(rawUrl, portal, mediaType, hlsMode, tokenlessMode) {
+function abortCancelToken(token) {
+  if (!token || token.aborted) return;
+  token.aborted = true;
+  if (Array.isArray(token.reqs)) {
+    for (let i = 0; i < token.reqs.length; i++) {
+      try { token.reqs[i].destroy(); } catch (_e) {}
+    }
+  }
+}
+
+function raceFallbackHlsWebOs(candidates, headers, timeoutMs) {
+  if (!candidates || !candidates.length) {
+    return Promise.resolve({ hlsWinner: null, hlsStrategy: '', confirmedTsUrl: null, sawExpired: false });
+  }
+  const cancelToken = { aborted: false, reqs: [] };
+  return new Promise(function (resolve) {
+    let remaining = candidates.length;
+    let settled = false;
+    let confirmedTsUrl = null;
+    let sawExpired = false;
+
+    candidates.forEach(function (c) {
+      probeStreamKind(c.url, headers, timeoutMs, cancelToken).then(function (r) {
+        if (settled) return;
+        if (r.kind === 'hls') {
+          settled = true;
+          abortCancelToken(cancelToken);
+          resolve({ hlsWinner: r, hlsStrategy: c.strategy, confirmedTsUrl: confirmedTsUrl, sawExpired: sawExpired });
+          return;
+        }
+        if (r.kind === 'mpegts' && !confirmedTsUrl) confirmedTsUrl = r.finalUrl;
+        if (isTokenExpiredStatus(r.status)) sawExpired = true;
+        remaining--;
+        if (remaining <= 0) {
+          settled = true;
+          resolve({ hlsWinner: null, hlsStrategy: '', confirmedTsUrl: confirmedTsUrl, sawExpired: sawExpired });
+        }
+      });
+    });
+  });
+}
+
+function resolveBestStream(rawUrl, portal, mediaType, hlsMode) {
   const lower = rawUrl.split('?')[0].toLowerCase();
   if (mediaType !== 'itv' && /\.(mp4|mkv|avi|mov|webm)$/i.test(lower)) {
-    return Promise.resolve({ url: rawUrl, streamKind: 'file', strategy: tokenlessMode ? 'tokenless-vod' : 'direct-vod' });
-  }
-  if (tokenlessMode) {
-    const cleanUrl = toTokenlessPlayUrl(rawUrl, mediaType, Boolean(hlsMode));
-    const probes = [cleanUrl];
-    if (hlsMode && mediaType === 'itv') {
-      const tsUrl = revertToTsIfLivePlay(cleanUrl);
-      if (tsUrl !== cleanUrl) probes.push(tsUrl);
-    }
-    let pIdx = 0;
-    function nextTokenless() {
-      if (pIdx >= probes.length) {
-        const looksHls = /\.m3u8?(\?|$)/i.test(cleanUrl) || /[?&]extension=m3u8(?:&|$)/i.test(cleanUrl);
-        return Promise.resolve({
-          url: cleanUrl,
-          streamKind: looksHls ? 'hls' : mediaType === 'itv' ? 'mpegts' : 'file',
-          strategy: 'tokenless',
-        });
-      }
-      const cand = probes[pIdx++];
-      const tlHdrs = buildTokenlessHeadersForTargetWebOs(portal, cand);
-      return probeStreamKind(cand, tlHdrs, 5500).then(function (r) {
-        if (r && r.kind === 'hls') {
-          return { url: toTokenlessPlayUrl(r.finalUrl, mediaType, Boolean(hlsMode)), streamKind: 'hls', strategy: 'tokenless-hls' };
-        }
-        if (r && r.kind === 'mpegts') {
-          return { url: r.finalUrl, streamKind: 'mpegts', strategy: 'tokenless-mpegts' };
-        }
-        return nextTokenless();
-      }, function () {
-        return nextTokenless();
-      });
-    }
-    return nextTokenless();
+    return Promise.resolve({ url: rawUrl, streamKind: 'file', strategy: 'direct-vod' });
   }
   if (!hlsMode || mediaType !== 'itv') {
     const isHls = /\.m3u8?(\?|$)/i.test(rawUrl);
@@ -2155,7 +2081,7 @@ function resolveBestStream(rawUrl, portal, mediaType, hlsMode, tokenlessMode) {
   }
   const headers = buildPortalHeaders(portal, portal.lastToken);
   const origin = extractOrigin(rawUrl);
-  const cached = hostStrategyCache.get(origin);
+  const cached = origin ? hostStrategyCache.get(origin) : null;
   let candidates = buildHlsCandidates(rawUrl);
   if (cached) {
     candidates.sort(function (a, b) {
@@ -2163,29 +2089,64 @@ function resolveBestStream(rawUrl, portal, mediaType, hlsMode, tokenlessMode) {
     });
   }
   candidates = candidates.slice(0, 5);
-  const deadline = Date.now() + 8000;
-  let idx = 0;
+  if (!candidates.length) {
+    return Promise.resolve({ url: revertToTsIfLivePlay(rawUrl), streamKind: 'mpegts', strategy: 'fallback-mpegts' });
+  }
+
   let confirmedTsUrl = null;
-  function next() {
-    const remaining = deadline - Date.now();
-    if (idx >= candidates.length || remaining < 600) {
-      return Promise.resolve({
+  let sawExpired = false;
+  const primary = candidates[0];
+  return probeStreamKind(primary.url, headers, 4500, null).then(function (r0) {
+    if (r0.kind === 'hls') {
+      if (origin) hostStrategyCache.set(origin, primary.strategy);
+      return {
+        url: r0.finalUrl,
+        streamKind: 'hls',
+        strategy: primary.strategy,
+        initialPlaylistText: r0.playlistText,
+        initialPlaylistUrl: r0.finalUrl,
+      };
+    }
+    if (r0.kind === 'mpegts') confirmedTsUrl = r0.finalUrl;
+    if (r0.status === 401 || r0.status === 403 || r0.status === 410 || r0.status === 458) {
+      return {
+        url: revertToTsIfLivePlay(rawUrl),
+        streamKind: 'mpegts',
+        strategy: 'fallback-mpegts',
+        tokenExpired: true,
+      };
+    }
+    if (isTokenExpiredStatus(r0.status)) sawExpired = true;
+
+    const rest = candidates.slice(1, 5);
+    if (!rest.length) {
+      return {
         url: confirmedTsUrl || revertToTsIfLivePlay(rawUrl),
         streamKind: 'mpegts',
         strategy: confirmedTsUrl ? 'confirmed-mpegts' : 'fallback-mpegts',
-      });
+        tokenExpired: sawExpired && !confirmedTsUrl,
+      };
     }
-    const c = candidates[idx++];
-    return probeStreamKind(c.url, headers, remaining).then(function (r) {
-      if (r.kind === 'hls') {
-        hostStrategyCache.set(origin, c.strategy);
-        return { url: r.finalUrl, streamKind: 'hls', strategy: c.strategy };
+    return raceFallbackHlsWebOs(rest, headers, 4500).then(function (raced) {
+      if (raced.hlsWinner) {
+        if (origin) hostStrategyCache.set(origin, raced.hlsStrategy);
+        return {
+          url: raced.hlsWinner.finalUrl,
+          streamKind: 'hls',
+          strategy: raced.hlsStrategy,
+          initialPlaylistText: raced.hlsWinner.playlistText,
+          initialPlaylistUrl: raced.hlsWinner.finalUrl,
+        };
       }
-      if (r.kind === 'mpegts' && !confirmedTsUrl) confirmedTsUrl = r.finalUrl;
-      return next();
+      const finalTs = confirmedTsUrl || raced.confirmedTsUrl;
+      return {
+        url: finalTs || revertToTsIfLivePlay(rawUrl),
+        streamKind: 'mpegts',
+        strategy: finalTs ? 'confirmed-mpegts' : 'fallback-mpegts',
+        tokenExpired: (sawExpired || raced.sawExpired) && !finalTs,
+      };
     });
-  }
-  return next();
+  });
 }
 
 function rewriteM3u8(text, baseUrl, subPrefix, segPrefix) {
@@ -2212,9 +2173,6 @@ function rewriteM3u8(text, baseUrl, subPrefix, segPrefix) {
 }
 
 function refreshSessionLink(session) {
-  if (session.tokenlessMode) {
-    return Promise.resolve(false);
-  }
   if (session.refreshPromise) {
     return session.refreshPromise;
   }
@@ -2227,6 +2185,9 @@ function refreshSessionLink(session) {
         session.portal = linkRes.portal;
         session.upstreamUrl = best.url;
         session.streamKind = best.streamKind;
+        session.initialPlaylistText = best.initialPlaylistText || null;
+        session.initialPlaylistUrl = best.initialPlaylistUrl || null;
+        session.initialPlaylistExpiresAt = best.initialPlaylistText ? (Date.now() + INITIAL_PLAYLIST_CACHE_TTL_MS) : 0;
         session.lastLinkRefreshedAt = Date.now();
         return true;
       });
@@ -2398,19 +2359,17 @@ function startProxyServer(onReady) {
         if (!b || !b.portal || !b.cmd) throw new Error('Missing portal or stream command');
         const mediaType = b.mediaType === 'vod' ? 'vod' : 'itv';
         const hlsMode = Boolean(b.hlsMode);
-        const tokenlessMode = Boolean(b.tokenlessMode);
-        const stalkerhek = tokenlessMode ? false : Boolean(b.stalkerhekEnabled);
-        const cachedHint = tokenlessMode ? '' : (b.cachedUpstreamUrl ? String(b.cachedUpstreamUrl).trim() : '');
+        const stalkerhek = Boolean(b.stalkerhekEnabled);
+        const cachedHint = b.cachedUpstreamUrl ? String(b.cachedUpstreamUrl).trim() : '';
         const canUseCached =
-          !tokenlessMode &&
           (stalkerhek || hlsMode) &&
           /^https?:\/\//i.test(cachedHint) &&
           !/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::|\/|$)/i.test(cachedHint);
         const linkPromise = canUseCached
           ? Promise.resolve({ url: cachedHint, portal: b.portal })
-          : createStreamLink(b.portal, mediaType, b.cmd, b.seriesNumber, b.streamId, hlsMode, tokenlessMode);
+          : createStreamLink(b.portal, mediaType, b.cmd, b.seriesNumber, b.streamId, hlsMode);
         return linkPromise.then(function (linkRes) {
-          if (!tokenlessMode && !stalkerhek && !hlsMode) {
+          if (!stalkerhek && !hlsMode) {
             const isHls = /\.m3u8?(\?|$)/i.test(linkRes.url);
             return sendJson(res, 200, {
               playUrl: linkRes.url,
@@ -2422,10 +2381,10 @@ function startProxyServer(onReady) {
               portalToken: linkRes.portal.lastToken,
             });
           }
-          return resolveBestStream(linkRes.url, linkRes.portal, mediaType, hlsMode, tokenlessMode).then(function (best) {
-            if (!tokenlessMode && canUseCached && mediaType === 'itv' && best.strategy === 'fallback-mpegts') {
-              return createStreamLink(b.portal, mediaType, b.cmd, b.seriesNumber, b.streamId, hlsMode, false).then(function (freshLink) {
-                return resolveBestStream(freshLink.url, freshLink.portal, mediaType, hlsMode, false).then(function (freshBest) {
+          return resolveBestStream(linkRes.url, linkRes.portal, mediaType, hlsMode).then(function (best) {
+            if (canUseCached && (best.tokenExpired || (mediaType === 'itv' && best.strategy === 'fallback-mpegts'))) {
+              return createStreamLink(b.portal, mediaType, b.cmd, b.seriesNumber, b.streamId, hlsMode).then(function (freshLink) {
+                return resolveBestStream(freshLink.url, freshLink.portal, mediaType, hlsMode).then(function (freshBest) {
                   return { linkRes: freshLink, best: freshBest };
                 });
               });
@@ -2443,9 +2402,11 @@ function startProxyServer(onReady) {
               seriesNumber: b.seriesNumber,
               streamId: b.streamId,
               hlsMode: hlsMode,
-              tokenlessMode: tokenlessMode,
               upstreamUrl: best.url,
               streamKind: best.streamKind,
+              initialPlaylistText: best.initialPlaylistText || null,
+              initialPlaylistUrl: best.initialPlaylistUrl || null,
+              initialPlaylistExpiresAt: best.initialPlaylistText ? (Date.now() + INITIAL_PLAYLIST_CACHE_TTL_MS) : 0,
               lastActivityAt: Date.now(),
               lastLinkRefreshedAt: 0,
               refreshPromise: null,
@@ -2497,12 +2458,6 @@ function startProxyServer(onReady) {
     }
 
     function buildTargetMediaHeaders(session, targetUrl, rangeHeader) {
-      if (session.tokenlessMode) {
-        const tlHdrs = buildTokenlessHeadersForTargetWebOs(session.portal, targetUrl);
-        tlHdrs['Accept-Encoding'] = 'identity';
-        if (rangeHeader) tlHdrs.Range = rangeHeader;
-        return tlHdrs;
-      }
       let samePortalHost = true;
       try {
         const portalHost = urlMod.parse(session.portal.endpointUrl || session.portal.portalUrl || '').hostname;
@@ -2529,6 +2484,38 @@ function startProxyServer(onReady) {
       const s = sessions.get(m3uMatch[1]);
       if (!s) return sendCorsText(res, 404, 'Session expired');
       const isIndex = m3uMatch[2] === 'index.m3u8';
+      if (
+        isIndex &&
+        s.initialPlaylistText &&
+        s.initialPlaylistExpiresAt &&
+        Date.now() <= s.initialPlaylistExpiresAt &&
+        isValidM3u8(s.initialPlaylistText)
+      ) {
+        const cachedPl = s.initialPlaylistText;
+        const cachedBaseUrl = s.initialPlaylistUrl || s.upstreamUrl;
+        s.initialPlaylistText = null;
+        s.initialPlaylistUrl = null;
+        s.initialPlaylistExpiresAt = 0;
+        const fastOrigin = 'http://127.0.0.1:' + PROXY_PORT;
+        const fastRewritten = rewriteM3u8(
+          cachedPl,
+          cachedBaseUrl,
+          fastOrigin + '/api/stalkerhek/live/' + s.id + '/sub?url=',
+          fastOrigin + '/api/stalkerhek/live/' + s.id + '/seg?url='
+        );
+        s.lastActivityAt = Date.now();
+        res.writeHead(200, {
+          'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': '*',
+        });
+        return res.end(fastRewritten);
+      }
+      if (isIndex) {
+        s.initialPlaylistText = null;
+        s.initialPlaylistUrl = null;
+        s.initialPlaylistExpiresAt = 0;
+      }
       const target = isIndex ? s.upstreamUrl : String(parsed.query.url || '');
       if (!target) return sendCorsText(res, 400, 'Missing url');
       return fetchText(target, buildTargetMediaHeaders(s, target, null), 20000)
@@ -2627,21 +2614,9 @@ function startProxyServer(onReady) {
       return readJsonBody(req).then(function (b) {
         const directUrl = b && b.directUrl ? String(b.directUrl).trim() : '';
         const isDirect = Boolean(directUrl && /^https?:\/\//i.test(directUrl));
-        const tokenlessMode = Boolean(b && b.tokenlessMode);
-        const rawVodCmd = b && b.cmd ? String(b.cmd) : '';
-        const decodedVodCmd = tokenlessMode ? (tryDecodeBase64CommandWebOs(rawVodCmd) || rawVodCmd) : rawVodCmd;
-        const rawCmdClean = cleanCmd(decodedVodCmd);
-        const isDirectTokenlessPlayPhp = Boolean(
-          tokenlessMode &&
-            !isDirect &&
-            rawCmdClean &&
-            isPlayPhpEndpoint(rawCmdClean) &&
-            /^https?:\/\//i.test(rawCmdClean)
-        );
         const cachedHint = b && b.cachedUpstreamUrl ? String(b.cachedUpstreamUrl).trim() : '';
         const canUseCached =
           !isDirect &&
-          !tokenlessMode &&
           !(b && b.forceFresh) &&
           /^https?:\/\//i.test(cachedHint) &&
           !/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::|\/|$)/i.test(cachedHint);
@@ -2651,33 +2626,19 @@ function startProxyServer(onReady) {
         const portalObj = b.portal || { id: 'direct', name: 'Direct', portalUrl: '', macAddress: '00:1A:79:00:00:00' };
         const resolver = isDirect
           ? Promise.resolve({
-              url: (function () {
-                const u = repairPlayUrl(directUrl, portalObj.macAddress || '', b.streamId || '', false);
-                return tokenlessMode ? toTokenlessPlayUrl(u, mediaType, false) : u;
-              })(),
+              url: repairPlayUrl(directUrl, portalObj.macAddress || '', b.streamId || '', false),
               streamKind: /\.m3u8?(\?|$)/i.test(directUrl) ? 'hls' : 'file',
               subtitleUrl: null,
               portal: portalObj,
             })
-          : isDirectTokenlessPlayPhp
+          : canUseCached
             ? Promise.resolve({
-                url: toTokenlessPlayUrl(
-                  repairPlayUrl(rawCmdClean, portalObj.macAddress || '', b.streamId || '', false),
-                  mediaType,
-                  false
-                ),
-                streamKind: /\.m3u8?(\?|$)/i.test(rawCmdClean) ? 'hls' : 'file',
+                url: repairPlayUrl(cachedHint, portalObj.macAddress || '', b.streamId || '', false),
+                streamKind: /\.m3u8?(\?|$)/i.test(cachedHint) ? 'hls' : 'file',
                 subtitleUrl: null,
                 portal: portalObj,
               })
-            : canUseCached
-              ? Promise.resolve({
-                  url: repairPlayUrl(cachedHint, portalObj.macAddress || '', b.streamId || '', false),
-                  streamKind: /\.m3u8?(\?|$)/i.test(cachedHint) ? 'hls' : 'file',
-                  subtitleUrl: null,
-                  portal: portalObj,
-                })
-              : resolveVodPlaybackUrlWebOs({
+            : resolveVodPlaybackUrlWebOs({
                 portal: portalObj,
                 mediaType: mediaType,
                 cmd: b.cmd || '',
@@ -2689,10 +2650,6 @@ function startProxyServer(onReady) {
                 forceNewHandshake: Boolean(b.forceFresh),
               });
         return resolver.then(function (resolved) {
-          if (tokenlessMode && resolved && resolved.url) {
-            resolved.url = toTokenlessPlayUrl(resolved.url, mediaType, false);
-            resolved.streamKind = /\.m3u8?(\?|$)/i.test(resolved.url) ? 'hls' : resolved.streamKind;
-          }
           const sid = crypto.randomBytes(12).toString('hex');
           const inferredExt = extractVodExtWebOs(resolved.url, b.containerExtension);
           const session = {
@@ -2701,7 +2658,6 @@ function startProxyServer(onReady) {
             mediaType: mediaType,
             cmd: String(b.cmd || directUrl || ''),
             directOnly: isDirect,
-            tokenlessMode: tokenlessMode,
             movieId: b.movieId ? String(b.movieId) : '',
             seriesNumber: Number(b.seriesNumber || 0),
             streamId: b.streamId ? String(b.streamId) : '',

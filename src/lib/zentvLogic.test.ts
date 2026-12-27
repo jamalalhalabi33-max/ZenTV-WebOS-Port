@@ -85,7 +85,6 @@ import {
   parseRetryAfterMs,
   rewriteHttpsToHttp,
   shouldFallbackHttpsToHttp,
-  toTokenlessPlayUrl,
 } from './stalkerCompat';
 
 describe('favoritePalette (1:1 ZenTV FavoriteCategoryPalette)', () => {
@@ -646,36 +645,12 @@ describe('favoritesCache (canonical cache keys & artwork URL parity)', () => {
 });
 
 describe('stalkerCompat (1:1 Android ZenTV sync helpers)', () => {
-  it('strips play_token/token and upgrades live extension to m3u8 when preferred', () => {
+  it('identifies /play/*.php endpoints accurately', () => {
     const liveTs =
       'http://portal.example.com:8080/play/live.php?mac=00:1A:79:11:22:33&stream=12345&extension=ts&play_token=SECRET';
     assert.equal(isPlayPhpEndpoint(liveTs), true);
-    assert.equal(
-      toTokenlessPlayUrl(liveTs, 'itv', true),
-      'http://portal.example.com:8080/play/live.php?mac=00:1A:79:11:22:33&stream=12345&extension=m3u8'
-    );
-    assert.equal(
-      toTokenlessPlayUrl(liveTs, 'itv', false),
-      'http://portal.example.com:8080/play/live.php?mac=00:1A:79:11:22:33&stream=12345&extension=ts'
-    );
-
-    const liveNoExt =
-      'http://portal.example.com/play/live.php?mac=00:1A:79:11:22:33&stream=99&token=ABC';
-    assert.equal(
-      toTokenlessPlayUrl(liveNoExt, 'itv', true),
-      'http://portal.example.com/play/live.php?mac=00:1A:79:11:22:33&stream=99&extension=m3u8'
-    );
-
-    const movieUrl =
-      'http://portal.example.com/play/movie.php?mac=00:1A:79:11:22:33&stream=777.mkv&play_token=XYZ&type=movie';
-    assert.equal(
-      toTokenlessPlayUrl(movieUrl, 'vod', true),
-      'http://portal.example.com/play/movie.php?mac=00:1A:79:11:22:33&stream=777.mkv&type=movie'
-    );
-
-    const nonPlayPhp = 'http://cdn.example.com/live/123.m3u8?token=KEEP_ME';
-    assert.equal(isPlayPhpEndpoint(nonPlayPhp), false);
-    assert.equal(toTokenlessPlayUrl(nonPlayPhp, 'itv', true), nonPlayPhp);
+    assert.equal(isPlayPhpEndpoint('http://portal.example.com/play/movie.php?mac=00:1A:79:11:22:33&stream=777.mkv'), true);
+    assert.equal(isPlayPhpEndpoint('http://cdn.example.com/live/123.m3u8?token=KEEP_ME'), false);
   });
 
   it('formats expiration dates across unix, ISO, month names, and DMY/MDY while rejecting invalid sentinels', () => {
@@ -783,8 +758,8 @@ describe('stalkerCompat (1:1 Android ZenTV sync helpers)', () => {
   });
 });
 
-describe('storage tokenlessPlaybackEnabled mutual exclusivity', () => {
-  it('forces stalkerhekEnabled off when persisted settings have tokenlessPlaybackEnabled enabled', async () => {
+describe('storage settings schema sanitization', () => {
+  it('loads default and persisted settings cleanly while ignoring deprecated keys', async () => {
     const store = new Map<string, string>();
     const prevLS = (globalThis as Record<string, unknown>).localStorage;
     (globalThis as Record<string, unknown>).localStorage = {
@@ -794,14 +769,16 @@ describe('storage tokenlessPlaybackEnabled mutual exclusivity', () => {
     };
     try {
       const { getDefaultSettings, loadSettings } = await import('./storage');
-      assert.equal(getDefaultSettings().tokenlessPlaybackEnabled, false);
+      const defaults = getDefaultSettings();
+      assert.equal('tokenlessPlaybackEnabled' in defaults, false);
       store.set(
         'zentv_webos_settings_v1',
-        JSON.stringify({ tokenlessPlaybackEnabled: true, stalkerhekEnabled: true })
+        JSON.stringify({ tokenlessPlaybackEnabled: true, stalkerhekEnabled: true, hideUnmatchedBeinMatches: true })
       );
       const loaded = loadSettings();
-      assert.equal(loaded.tokenlessPlaybackEnabled, true);
-      assert.equal(loaded.stalkerhekEnabled, false);
+      assert.equal('tokenlessPlaybackEnabled' in loaded, false);
+      assert.equal(loaded.stalkerhekEnabled, true);
+      assert.equal(loaded.hideUnmatchedBeinMatches, true);
     } finally {
       if (prevLS === undefined) delete (globalThis as Record<string, unknown>).localStorage;
       else (globalThis as Record<string, unknown>).localStorage = prevLS;
@@ -1082,7 +1059,7 @@ describe('Default XMLTV beIN EPG (2 AM cutoff, AFC/XTRA skip, Arabic↔English m
   });
 });
 
-describe('Tokenless playback helpers (Android ZenTV parity)', () => {
+describe('Base64 stream command decoding & live startup probe optimizations', () => {
   it('decodes base64 plain URL and JSON stream commands while ignoring invalid input', async () => {
     const { tryDecodeBase64Command } = await import('./stalkerCompat');
 
@@ -1108,75 +1085,45 @@ describe('Tokenless playback helpers (Android ZenTV parity)', () => {
     assert.equal(tryDecodeBase64Command('not base64 with spaces'), null);
   });
 
-  it('builds tokenless playback headers without Authorization, Referer, or cross-host cookies', async () => {
-    const { buildTokenlessStreamHeaders } = await import('./stalkerCompat');
-
-    const sameHost = buildTokenlessStreamHeaders({
-      userAgent: 'MAG420-UA',
-      xUserAgent: 'Model: MAG420; Link: WiFi',
-      macAddress: '00:1A:79:AA:BB:CC',
-      portalHost: 'portal.example.com',
-      targetHost: 'portal.example.com',
-    });
-    assert.equal(sameHost['User-Agent'], 'MAG420-UA');
-    assert.equal(sameHost['X-User-Agent'], 'Model: MAG420; Link: WiFi');
-    assert.equal(sameHost.Accept, '*/*');
-    assert.equal(sameHost.Cookie, 'mac=00:1A:79:AA:BB:CC; stb_lang=en; timezone=UTC');
-    assert.equal(sameHost.Authorization, undefined);
-    assert.equal(sameHost.Referer, undefined);
-
-    const crossHost = buildTokenlessStreamHeaders({
-      userAgent: 'MAG420-UA',
-      xUserAgent: 'Model: MAG420; Link: WiFi',
-      macAddress: '00:1A:79:AA:BB:CC',
-      portalHost: 'portal.example.com',
-      targetHost: 'cdn.otherhost.net',
-    });
-    assert.equal(crossHost.Cookie, undefined);
-    assert.equal(crossHost.Authorization, undefined);
-    assert.equal(crossHost.Referer, undefined);
-
-    // Exact-host match (matching Android StalkerPortalClient.kt:768) strips cookie on sibling subdomain
-    const subdomainHost = buildTokenlessStreamHeaders({
-      userAgent: 'MAG420-UA',
-      xUserAgent: 'Model: MAG420; Link: WiFi',
-      macAddress: '00:1A:79:AA:BB:CC',
-      portalHost: 'portal.example.com',
-      targetHost: 'cdn.example.com',
-    });
-    assert.equal(subdomainHost.Cookie, undefined);
-  });
-
-  it('strips play_token/token only on /play/*.php endpoints and respects preferLiveM3u8', async () => {
-    const { toTokenlessPlayUrl } = await import('./stalkerCompat');
-
-    assert.equal(
-      toTokenlessPlayUrl(
-        'http://p.example/play/live.php?mac=00:1A:79:11:22:33&stream=7&extension=ts&play_token=SECRET',
-        'itv',
-        true
-      ),
-      'http://p.example/play/live.php?mac=00:1A:79:11:22:33&stream=7&extension=m3u8'
+  it('captures complete small HLS playlists in 1 RTT, detects MPEG-TS sync bytes, and rejects HTML errors', async () => {
+    const { buildHlsCandidates, readProbeOrPlaylist, rewriteM3u8Playlist } = await import(
+      '../../server/stalkerhekProxy'
     );
-    assert.equal(
-      toTokenlessPlayUrl(
-        'http://p.example/play/live.php?mac=00:1A:79:11:22:33&stream=7&extension=ts&play_token=SECRET',
-        'itv',
-        false
-      ),
-      'http://p.example/play/live.php?mac=00:1A:79:11:22:33&stream=7&extension=ts'
+
+    const m3u8Body = [
+      '#EXTM3U',
+      '#EXT-X-VERSION:3',
+      '#EXT-X-TARGETDURATION:4',
+      '#EXTINF:4.0,',
+      'seg1.ts?token=abc',
+    ].join('\n');
+    const hlsRes = new Response(m3u8Body, { status: 200 });
+    const probedHls = await readProbeOrPlaylist(hlsRes, 1_500);
+    assert.equal(probedHls.kind, 'hls');
+    assert.equal(probedHls.playlistText, m3u8Body);
+
+    const rewritten = rewriteM3u8Playlist(
+      probedHls.playlistText!,
+      'http://cdn.example.com/live/42/index.m3u8',
+      'http://127.0.0.1:3000/api/stalkerhek/live/s1/sub?url=',
+      'http://127.0.0.1:3000/api/stalkerhek/live/s1/seg?url='
     );
-    assert.equal(
-      toTokenlessPlayUrl(
-        'http://p.example/play/movie.php?mac=00:1A:79:11:22:33&stream=55&type=movie&token=TOK1&play_token=TOK2',
-        'vod',
-        false
-      ),
-      'http://p.example/play/movie.php?mac=00:1A:79:11:22:33&stream=55&type=movie'
-    );
-    // Post-redirect CDN URLs with signed tokens must NOT be mutated
-    const cdnUrl = 'http://50.7.220.82/hls/stream7.m3u8?token=cdn_sig_123';
-    assert.equal(toTokenlessPlayUrl(cdnUrl, 'itv', true), cdnUrl);
+    assert.ok(rewritten.includes('http://127.0.0.1:3000/api/stalkerhek/live/s1/seg?url=http%3A%2F%2Fcdn.example.com%2Flive%2F42%2Fseg1.ts%3Ftoken%3Dabc'));
+
+    const tsBuf = new Uint8Array(376);
+    tsBuf[0] = 0x47;
+    tsBuf[188] = 0x47;
+    const probedTs = await readProbeOrPlaylist(new Response(tsBuf, { status: 200 }), 1_500);
+    assert.equal(probedTs.kind, 'mpegts');
+    assert.equal(probedTs.playlistText, undefined);
+
+    const htmlErr = await readProbeOrPlaylist(new Response('<html><body>403</body></html>', { status: 200 }), 1_500);
+    assert.equal(htmlErr.kind, 'invalid');
+
+    const cands = buildHlsCandidates('http://portal.example.com/play/live.php?mac=00:1A:79:11:22:33&stream=5&extension=ts');
+    assert.equal(cands[0].strategy, 'original');
+    assert.ok(cands.some((c) => c.strategy === 'replace:extension=m3u8'));
   });
 });
+
 

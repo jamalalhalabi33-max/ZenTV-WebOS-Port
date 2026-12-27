@@ -159,8 +159,7 @@ app.post('/api/stalker/resolve', async (req, res) => {
     const mediaType = getMediaType(req.body?.mediaType);
     const cmd = String(req.body?.cmd || '').trim();
     const hlsMode = Boolean(req.body?.hlsMode);
-    const tokenlessMode = Boolean(req.body?.tokenlessMode);
-    const stalkerhekEnabled = tokenlessMode ? false : Boolean(req.body?.stalkerhekEnabled);
+    const stalkerhekEnabled = Boolean(req.body?.stalkerhekEnabled);
     const seriesNumber = req.body?.seriesNumber ? Number(req.body.seriesNumber) : undefined;
     const streamId = req.body?.streamId ? String(req.body.streamId) : undefined;
 
@@ -169,11 +168,10 @@ app.post('/api/stalker/resolve', async (req, res) => {
       return;
     }
 
-    if (tokenlessMode || stalkerhekEnabled || hlsMode) {
-      const cachedUpstreamUrl =
-        !tokenlessMode && req.body?.cachedUpstreamUrl
-          ? String(req.body.cachedUpstreamUrl).trim()
-          : undefined;
+    if (stalkerhekEnabled || hlsMode) {
+      const cachedUpstreamUrl = req.body?.cachedUpstreamUrl
+        ? String(req.body.cachedUpstreamUrl).trim()
+        : undefined;
       const session = await createStalkerHekSession({
         portal,
         mediaType,
@@ -181,8 +179,7 @@ app.post('/api/stalker/resolve', async (req, res) => {
         seriesNumber,
         streamId,
         hlsMode,
-        stalkerhekEnabled: tokenlessMode ? false : stalkerhekEnabled,
-        tokenlessMode,
+        stalkerhekEnabled,
         cachedUpstreamUrl,
       });
 
@@ -198,7 +195,7 @@ app.post('/api/stalker/resolve', async (req, res) => {
         playUrl: playPath,
         streamKind: session.streamKind,
         upstreamUrl: session.upstreamUrl,
-        usedStalkerhek: tokenlessMode ? false : stalkerhekEnabled,
+        usedStalkerhek: stalkerhekEnabled,
         usedHlsMode: hlsMode,
         hlsStrategy: session.hlsStrategy,
         portalToken: session.portal.lastToken,
@@ -282,7 +279,6 @@ app.post('/api/vod/resolve', async (req, res) => {
       containerExtension,
       categoryId,
       forceFresh: Boolean(req.body?.forceFresh),
-      tokenlessMode: Boolean(req.body?.tokenlessMode),
     });
 
     const playPath = inferVodMediaPath(

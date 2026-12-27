@@ -1086,7 +1086,7 @@ export default function App() {
                 seriesNumber: fav.item.seriesNumber,
                 streamId: fav.item.streamId,
               },
-              { hlsModeEnabled: false, stalkerhekEnabled: false, tokenlessPlaybackEnabled: false }
+              { hlsModeEnabled: false, stalkerhekEnabled: false }
             );
             linkToCopy = resolved.upstreamUrl || resolved.playUrl;
           }
@@ -2122,7 +2122,6 @@ export default function App() {
           <VodPlayerModal
             portal={playback.portal}
             item={playback.item}
-            tokenlessMode={settings.tokenlessPlaybackEnabled}
             onUpdatePortal={handleSavePortal}
             onClose={handleClosePlayer}
           />
