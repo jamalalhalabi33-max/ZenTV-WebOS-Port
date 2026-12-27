@@ -1126,4 +1126,21 @@ describe('Base64 stream command decoding & live startup probe optimizations', ()
   });
 });
 
+describe('dpad isBackEvent (LG webOS Back, Exit, Escape, & Backspace)', () => {
+  it('recognizes webOS Back (461), Exit (10182), Escape, GoBack, and Backspace outside text inputs', async () => {
+    const { isBackEvent } = await import('./dpad');
+    assert.equal(isBackEvent({ key: '', keyCode: 461 } as KeyboardEvent), true);
+    assert.equal(isBackEvent({ key: '', keyCode: 10182 } as KeyboardEvent), true);
+    assert.equal(isBackEvent({ key: 'Escape', keyCode: 27 } as KeyboardEvent), true);
+    assert.equal(isBackEvent({ key: 'GoBack', keyCode: 0 } as KeyboardEvent), true);
+    assert.equal(isBackEvent({ key: 'Exit', keyCode: 0 } as KeyboardEvent), true);
+    assert.equal(isBackEvent({ key: 'Backspace', keyCode: 8, target: null } as unknown as KeyboardEvent), true);
+    assert.equal(
+      isBackEvent({ key: 'Backspace', keyCode: 8, target: { tagName: 'INPUT' } } as unknown as KeyboardEvent),
+      false
+    );
+  });
+});
+
+
 

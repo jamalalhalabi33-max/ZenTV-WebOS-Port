@@ -21,8 +21,11 @@ const BEIN_USER_AGENT =
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MIN_XMLTV_MATCH_DURATION_MIN = 90;
 
+type BeinScheduleSource = 'xmltv' | 'yallakora' | 'bein_web' | 'none';
+
 interface SourceCacheState {
   entries: BeinScheduleEntry[];
+  source: BeinScheduleSource;
   fetchedAt: number;
   expiresAt: number;
   inflight: Promise<BeinScheduleEntry[]> | null;
@@ -30,10 +33,13 @@ interface SourceCacheState {
 
 const scheduleCache: SourceCacheState = {
   entries: [],
+  source: 'none',
   fetchedAt: 0,
   expiresAt: 0,
   inflight: null,
 };
+
+const FALLBACK_RETRY_MS = 5 * 60_000;
 
 export function computeNext02AmLocalMs(nowMs: number): number {
   const d = new Date(nowMs);
@@ -46,6 +52,7 @@ export function computeNext02AmLocalMs(nowMs: number): number {
 
 function isCacheExpired(state: SourceCacheState, nowMs: number): boolean {
   if (!state.entries.length || !state.fetchedAt) return true;
+  if (state.source !== 'xmltv' && nowMs - state.fetchedAt >= FALLBACK_RETRY_MS) return true;
   if (state.expiresAt > 0 && nowMs >= state.expiresAt) return true;
   return nowMs - state.fetchedAt >= CACHE_TTL_MS;
 }
@@ -430,29 +437,34 @@ async function safeFetchBuffer(url: string, timeoutMs = 12_000): Promise<Buffer 
 
 async function fetchXmltvBeinSchedule(nowMs: number): Promise<BeinScheduleEntry[]> {
   for (const url of PRIMARY_EPG_URLS) {
-    const gz = await safeFetchBuffer(url, 14_000);
-    if (!gz) continue;
-    try {
-      const xml = zlib.gunzipSync(gz).toString('utf8');
-      const entries = parseXmltvBeinSchedule(xml, nowMs);
-      if (entries.length > 0) return entries;
-    } catch {
-      // Try next mirror
+    const attempts = url.includes('epgshare01.online') ? 2 : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const gz = await safeFetchBuffer(url, 14_000);
+      if (!gz) continue;
+      try {
+        const xml = zlib.gunzipSync(gz).toString('utf8');
+        const entries = parseXmltvBeinSchedule(xml, nowMs);
+        if (entries.length > 0) return entries;
+      } catch {
+        // Try again or fall through to next mirror
+      }
     }
   }
   return [];
 }
 
-async function fetchBackendBeinSchedule(nowMs: number): Promise<BeinScheduleEntry[]> {
-  // 1. Primary: daily-updating XMLTV EPG API (epgshare01 + GitHub mirror fallback)
+async function fetchBackendBeinSchedule(
+  nowMs: number
+): Promise<{ entries: BeinScheduleEntry[]; source: BeinScheduleSource }> {
+  // 1. Primary: daily-updating XMLTV EPG API (epgshare01 + mirror fallback)
   const xmlEntries = await fetchXmltvBeinSchedule(nowMs);
-  if (xmlEntries.length > 0) return xmlEntries;
+  if (xmlEntries.length > 0) return { entries: xmlEntries, source: 'xmltv' };
 
   // 2. Fallback 1: Yallakora Match Center
   const ykBuf = await safeFetchBuffer(YALLAKORA_URL, 12_000);
   if (ykBuf) {
     const ykEntries = parseYallakoraBeinSchedule(ykBuf.toString('utf8'), nowMs);
-    if (ykEntries.length > 0) return ykEntries;
+    if (ykEntries.length > 0) return { entries: ykEntries, source: 'yallakora' };
   }
 
   // 3. Fallback 2: beIN official Arabic web schedule
@@ -481,14 +493,15 @@ async function fetchBackendBeinSchedule(nowMs: number): Promise<BeinScheduleEntr
         rawTitle: title,
       });
     }
-    if (entries.length > 0) return entries;
+    if (entries.length > 0) return { entries, source: 'bein_web' };
   }
 
-  return [];
+  return { entries: [], source: 'none' };
 }
 
 export async function getBeinSchedule(forceRefresh = false): Promise<{
   entries: BeinScheduleEntry[];
+  source: BeinScheduleSource;
   fetchedAt: number;
   expiresAt: number;
 }> {
@@ -496,6 +509,7 @@ export async function getBeinSchedule(forceRefresh = false): Promise<{
   if (!forceRefresh && !isCacheExpired(scheduleCache, nowMs)) {
     return {
       entries: scheduleCache.entries,
+      source: scheduleCache.source,
       fetchedAt: scheduleCache.fetchedAt,
       expiresAt: scheduleCache.expiresAt,
     };
@@ -503,9 +517,10 @@ export async function getBeinSchedule(forceRefresh = false): Promise<{
 
   if (!scheduleCache.inflight) {
     scheduleCache.inflight = fetchBackendBeinSchedule(nowMs)
-      .then((entries) => {
-        if (entries.length > 0) {
-          scheduleCache.entries = entries;
+      .then((res) => {
+        if (res.entries.length > 0) {
+          scheduleCache.entries = res.entries;
+          scheduleCache.source = res.source;
           scheduleCache.fetchedAt = Date.now();
           scheduleCache.expiresAt = computeNext02AmLocalMs(scheduleCache.fetchedAt);
         }
@@ -519,6 +534,7 @@ export async function getBeinSchedule(forceRefresh = false): Promise<{
   const entries = await scheduleCache.inflight;
   return {
     entries,
+    source: scheduleCache.source,
     fetchedAt: scheduleCache.fetchedAt,
     expiresAt: scheduleCache.expiresAt,
   };

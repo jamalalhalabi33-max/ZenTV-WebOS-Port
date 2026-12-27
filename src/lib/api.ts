@@ -420,7 +420,7 @@ export async function fetchMatches(
 
 export async function fetchBeinSchedule(
   forceRefresh = false
-): Promise<{ entries: BeinScheduleEntry[]; fetchedAt: number; expiresAt: number }> {
+): Promise<{ entries: BeinScheduleEntry[]; source?: string; fetchedAt: number; expiresAt: number }> {
   const qs = forceRefresh ? '?refresh=1' : '';
   return apiGet(`/api/matches/bein-schedule${qs}`);
 }

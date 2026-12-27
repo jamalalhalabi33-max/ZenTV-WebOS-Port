@@ -9,6 +9,8 @@ export const WEBOS_KEYCODES = {
   BACK: 461,
   ESCAPE: 27,
   BACKSPACE: 8,
+  TIZEN_BACK: 10009,
+  EXIT: 10182,
   CH_UP: 427,
   CH_DOWN: 428,
   PLAY: 415,
@@ -559,13 +561,31 @@ export function getDirectionFromEvent(e: KeyboardEvent): DpadDirection | null {
 }
 
 export function isBackEvent(e: KeyboardEvent): boolean {
-  return (
+  const code = e.keyCode || (e as unknown as { which?: number }).which || 0;
+  if (
     e.key === 'Escape' ||
     e.key === 'BrowserBack' ||
     e.key === 'GoBack' ||
-    e.keyCode === WEBOS_KEYCODES.BACK ||
-    e.keyCode === WEBOS_KEYCODES.ESCAPE
-  );
+    e.key === 'XF86Back' ||
+    e.key === 'Back' ||
+    e.key === 'Exit' ||
+    code === WEBOS_KEYCODES.BACK ||
+    code === WEBOS_KEYCODES.ESCAPE ||
+    code === WEBOS_KEYCODES.TIZEN_BACK ||
+    code === WEBOS_KEYCODES.EXIT
+  ) {
+    return true;
+  }
+  if (e.key === 'Backspace' || code === WEBOS_KEYCODES.BACKSPACE) {
+    const target = e.target as HTMLElement | null;
+    const isEditable =
+      Boolean(target) &&
+      (target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        Boolean(target?.isContentEditable));
+    return !isEditable;
+  }
+  return false;
 }
 
 export function isOkEvent(e: {

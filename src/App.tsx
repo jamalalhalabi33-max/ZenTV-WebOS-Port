@@ -1165,7 +1165,7 @@ export default function App() {
   // Global LG webOS TV D-pad, OK, & Back button controller
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (playback) return;
+      if (playback || matchModalOpen) return;
 
       const target = e.target as HTMLElement | null;
       const isTextInput =

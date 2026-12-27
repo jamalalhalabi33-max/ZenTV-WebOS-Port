@@ -3690,9 +3690,11 @@ const BEIN_EPG_URLS = [
   'https://epgshare01.online/epgshare01/epg_ripper_BEIN1.xml.gz',
   'https://raw.githubusercontent.com/epgshare01/share01/master/epg_ripper_BEIN1.xml.gz',
 ];
+const BEIN_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 const BEIN_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const BEIN_FALLBACK_RETRY_MS = 5 * 60 * 1000;
 const BEIN_MIN_XMLTV_DUR_MIN = 90;
-const beinCache = { entries: [], fetchedAt: 0, expiresAt: 0, inflight: null };
+const beinCache = { entries: [], source: 'none', fetchedAt: 0, expiresAt: 0, inflight: null };
 
 function beinNormDigits(s) {
   return String(s || '')
@@ -3756,10 +3758,10 @@ const BEIN_ALIAS_GROUPS = [
   ['mancity', ['مانشستر سيتي', 'مان سيتي', 'manchester city', 'man city']],
   ['manutd', ['مانشستر يونايتد', 'مان يونايتد', 'manchester united', 'man utd']],
   ['chelsea', ['تشيلسي', 'تشلسي', 'chelsea']],
-  ['tottenham', ['توتنهام', 'توتنهام هوتسبير', 'tottenham', 'spurs']],
-  ['newcastle', ['نيوكاسل', 'newcastle', 'newcastle united']],
+  ['tottenham', ['توتنهام', 'توتنهام هوتسبير', 'tottenham', 'spurs', 'tottenham hotspur']],
+  ['newcastle', ['نيوكاسل', 'نيوكاسل يونايتد', 'newcastle', 'newcastle united']],
   ['astonvilla', ['أستون فيلا', 'استون فيلا', 'aston villa']],
-  ['westham', ['وست هام', 'west ham', 'west ham united']],
+  ['westham', ['وست هام', 'وست هام يونايتد', 'west ham', 'west ham united']],
   ['brighton', ['برايتون', 'brighton']],
   ['everton', ['إيفرتون', 'ايفرتون', 'everton']],
   ['wolves', ['وولفرهامبتون', 'ولفرهامبتون', 'wolves', 'wolverhampton']],
@@ -3786,40 +3788,111 @@ const BEIN_ALIAS_GROUPS = [
   ['realmadrid', ['ريال مدريد', 'real madrid']],
   ['barcelona', ['برشلونة', 'برشلونه', 'برسا', 'barcelona', 'barca']],
   ['atleticomadrid', ['أتلتيكو مدريد', 'اتلتيكو مدريد', 'أتلتيكو', 'atletico madrid', 'atletico']],
-  ['sevilla', ['إشبيلية', 'اشبيلية', 'sevilla']],
+  ['sevilla', ['إشبيلية', 'اشبيلية', 'إشبيليه', 'اشبيليه', 'sevilla']],
   ['valencia', ['فالنسيا', 'valencia']],
   ['villarreal', ['فياريال', 'villarreal']],
   ['realsociedad', ['ريال سوسيداد', 'سوسيداد', 'real sociedad']],
-  ['athleticbilbao', ['أتلتيك بيلباو', 'اتلتيك بيلباو', 'athletic bilbao']],
+  ['athleticbilbao', ['أتلتيك بيلباو', 'اتلتيك بيلباو', 'بيلباو', 'athletic bilbao', 'athletic club']],
   ['realbetis', ['ريال بيتيس', 'بيتيس', 'real betis', 'betis']],
   ['girona', ['جيرونا', 'girona']],
   ['celta', ['سيلتا فيغو', 'سيلتا فيجو', 'سيلتا', 'celta vigo', 'celta']],
-  ['alaves', ['ألافيس', 'الافيس', 'alaves', 'deportivo alaves']],
+  ['mallorca', ['مايوركا', 'ريال مايوركا', 'mallorca']],
+  ['osasuna', ['أوساسونا', 'اوساسونا', 'osasuna']],
+  ['getafe', ['خيتافي', 'getafe']],
+  ['alaves', ['ألافيس', 'الافيس', 'ديبورتيفو ألافيس', 'alaves', 'deportivo alaves']],
   ['elche', ['إلتشي', 'التشي', 'elche']],
-  ['inter', ['إنتر ميلان', 'انتر ميلان', 'إنتر', 'انتر', 'inter milan', 'inter']],
+  ['rayo', ['رايو فاليكانو', 'رايو فايكانو', 'rayo vallecano']],
+  ['espanyol', ['إسبانيول', 'اسبانيول', 'espanyol']],
+  ['laspalmas', ['لاس بالماس', 'las palmas']],
+  ['leganes', ['ليغانيس', 'ليجانيس', 'leganes']],
+  ['valladolid', ['بلد الوليد', 'ريال بلد الوليد', 'valladolid']],
+  ['inter', ['إنتر ميلان', 'انتر ميلان', 'إنتر', 'انتر', 'inter milan', 'inter', 'internazionale']],
   ['acmilan', ['أي سي ميلان', 'اي سي ميلان', 'ميلان', 'ac milan', 'milan']],
   ['juventus', ['يوفنتوس', 'يوفي', 'juventus', 'juve']],
   ['napoli', ['نابولي', 'napoli']],
-  ['roma', ['روما', 'roma', 'as roma']],
-  ['lazio', ['لاتسيو', 'lazio']],
+  ['roma', ['روما', 'إي إس روما', 'اي اس روما', 'roma', 'as roma']],
+  ['lazio', ['لاتسيو', 'lazio', 'ss lazio']],
   ['atalanta', ['أتالانتا', 'اتالانتا', 'atalanta']],
   ['fiorentina', ['فيورنتينا', 'fiorentina']],
-  ['bayern', ['بايرن ميونخ', 'بايرن ميونيخ', 'بايرن', 'bayern', 'bayern munich']],
+  ['bologna', ['بولونيا', 'bologna']],
+  ['torino', ['تورينو', 'torino']],
+  ['udinese', ['أودينيزي', 'اودينيزي', 'udinese']],
+  ['como', ['كومو', 'como']],
+  ['cagliari', ['كالياري', 'cagliari']],
+  ['parma', ['بارما', 'parma']],
+  ['monza', ['مونزا', 'monza']],
+  ['genoa', ['جنوى', 'جنوة', 'genoa']],
+  ['venezia', ['فينيزيا', 'venezia']],
+  ['sassuolo', ['ساسولو', 'sassuolo']],
+  ['verona', ['هيلاس فيرونا', 'فيرونا', 'verona', 'hellas verona']],
+  ['lecce', ['ليتشي', 'lecce']],
+  ['empoli', ['إمبولي', 'امبولي', 'empoli']],
+  ['bayern', ['بايرن ميونخ', 'بايرن ميونيخ', 'البايرن', 'بايرن', 'bayern', 'bayern munich', 'bayern munchen']],
   ['dortmund', ['بروسيا دورتموند', 'بوروسيا دورتموند', 'دورتموند', 'dortmund', 'borussia dortmund']],
   ['leverkusen', ['باير ليفركوزن', 'ليفركوزن', 'leverkusen', 'bayer leverkusen']],
-  ['leipzig', ['لايبزيغ', 'لايبزيج', 'rb leipzig', 'leipzig']],
-  ['frankfurt', ['آينتراخت فرانكفورت', 'فرانكفورت', 'eintracht frankfurt', 'frankfurt']],
-  ['psg', ['باريس سان جيرمان', 'باريس', 'psg', 'paris saint germain']],
-  ['marseille', ['مارسيليا', 'marseille']],
-  ['monaco', ['موناكو', 'monaco']],
-  ['lyon', ['ليون', 'lyon']],
-  ['ajax', ['أياكس', 'اياكس', 'ajax']],
+  ['leipzig', ['لايبزيغ', 'لايبزيج', 'ار بي لايبزيج', 'rb leipzig', 'leipzig']],
+  ['stuttgart', ['شتوتغارت', 'شتوتجارت', 'stuttgart', 'vfb stuttgart']],
+  ['frankfurt', ['آينتراخت فرانكفورت', 'اينتراخت فرانكفورت', 'فرانكفورت', 'eintracht frankfurt', 'frankfurt']],
+  ['wolfsburg', ['فولفسبورغ', 'فولفسبورج', 'wolfsburg']],
+  ['freiburg', ['فرايبورغ', 'فرايبورج', 'freiburg']],
+  ['gladbach', ['بوروسيا مونشنغلادباخ', 'مونشنغلادباخ', 'مونشنجلادباخ', 'monchengladbach']],
+  ['hoffenheim', ['هوفنهايم', 'hoffenheim']],
+  ['bremen', ['فيردر بريمن', 'بريمن', 'werder bremen']],
+  ['unionberlin', ['يونيون برلين', 'أونيون برلين', 'union berlin']],
+  ['mainz', ['ماينز', 'ماينتس', 'mainz', 'mainz 05']],
+  ['augsburg', ['أوغسبورغ', 'اوغسبورج', 'augsburg']],
+  ['stpauli', ['سانت باولي', 'st pauli']],
+  ['hsv', ['هامبورغ', 'هامبورج', 'hamburger sv', 'hsv']],
+  ['koln', ['كولن', 'koln', 'fc koln']],
+  ['psg', ['باريس سان جيرمان', 'باريس سانجيرمان', 'باريس', 'بي اس جي', 'psg', 'paris saint germain']],
+  ['marseille', ['مارسيليا', 'أولمبيك مارسيليا', 'اولمبيك مارسيليا', 'marseille']],
+  ['monaco', ['موناكو', 'monaco', 'as monaco']],
+  ['lyon', ['ليون', 'أولمبيك ليون', 'اولمبيك ليون', 'lyon', 'olympique lyonnais']],
+  ['lille', ['ليل', 'lille', 'losc']],
+  ['nice', ['نيس', 'nice']],
+  ['rennes', ['رين', 'ستاد رين', 'rennes']],
+  ['lens', ['لانس', 'لنس', 'lens', 'rc lens']],
+  ['brest', ['ستاد بريست', 'بريست', 'brest']],
+  ['strasbourg', ['ستراسبورغ', 'ستراسبورج', 'strasbourg']],
+  ['nantes', ['نانت', 'nantes']],
+  ['toulouse', ['تولوز', 'toulouse']],
+  ['ajax', ['أياكس', 'اياكس', 'أياكس أمستردام', 'ajax']],
+  ['psv', ['أيندهوفن', 'ايندهوفن', 'بي إس في', 'psv', 'psv eindhoven']],
+  ['feyenoord', ['فينورد', 'فاينورد', 'feyenoord']],
+  ['alkmaar', ['ألكمار', 'الكمار', 'az alkmaar']],
+  ['twente', ['تفينتي', 'twente']],
   ['benfica', ['بنفيكا', 'benfica']],
-  ['porto', ['بورتو', 'porto']],
+  ['porto', ['بورتو', 'porto', 'fc porto']],
   ['sportingcp', ['سبورتينغ لشبونة', 'سبورتنج لشبونة', 'sporting cp', 'sporting lisbon']],
-  ['galatasaray', ['غلطة سراي', 'جالطة سراي', 'galatasaray']],
-  ['fenerbahce', ['فنربخشة', 'فنربخشه', 'fenerbahce']],
-  ['besiktas', ['بشكتاش', 'besiktas']],
+  ['braga', ['سبورتينغ براغا', 'براغا', 'سبورتنج براجا', 'braga', 'sc braga']],
+  ['galatasaray', ['غلطة سراي', 'جالطة سراي', 'جالاطا سراي', 'galatasaray']],
+  ['fenerbahce', ['فنربخشة', 'فنربخشه', 'فنار بخشه', 'fenerbahce']],
+  ['besiktas', ['بشكتاش', 'بشيكتاش', 'besiktas']],
+  ['trabzonspor', ['طرابزون سبور', 'ترابزون سبور', 'trabzonspor']],
+  ['basaksehir', ['باشاك شهير', 'إسطنبول باشاك شهير', 'basaksehir']],
+  ['celtic', ['سيلتك', 'سلتيك', 'celtic']],
+  ['rangers', ['رينجرز', 'جلاسكو رينجرز', 'rangers']],
+  ['salzburg', ['ريد بول سالزبورغ', 'سالزبورغ', 'سالزبورج', 'salzburg']],
+  ['shakhtar', ['شاختار دونيتسك', 'شاختار', 'shakhtar donetsk']],
+  ['dynamokyiv', ['دينامو كييف', 'dynamo kyiv']],
+  ['brugge', ['كلوب بروج', 'club brugge']],
+  ['anderlecht', ['أندرلخت', 'اندرلخت', 'anderlecht']],
+  ['olympiacos', ['أولمبياكوس', 'اولمبياكوس', 'olympiacos']],
+  ['paok', ['باوك', 'paok']],
+  ['panathinaikos', ['باناثينايكوس', 'panathinaikos']],
+  ['crvenazvezda', ['النجم الأحمر', 'النجم الاحمر', 'crvena zvezda', 'red star belgrade']],
+  ['dinamozagreb', ['دينامو زغرب', 'dinamo zagreb']],
+  ['spartaprague', ['سبارتا براغ', 'sparta prague']],
+  ['slaviaprague', ['سلافيا براغ', 'slavia prague']],
+  ['youngboys', ['يانغ بويز', 'يونغ بويز', 'young boys']],
+  ['copenhagen', ['كوبنهاغن', 'كوبنهاجن', 'copenhagen']],
+  ['bodoglimt', ['بودو غليمت', 'بودو جليمت', 'bodo glimt']],
+  ['intermiami', ['إنتر ميامي', 'انتر ميامي', 'inter miami']],
+  ['flamengo', ['فلامينغو', 'فلامنجو', 'flamengo']],
+  ['palmeiras', ['بالميراس', 'palmeiras']],
+  ['botafogo', ['بوتافوغو', 'بوتافوجو', 'botafogo']],
+  ['riverplate', ['ريفر بليت', 'river plate']],
+  ['bocajuniors', ['بوكا جونيورز', 'boca juniors']],
   ['alhilal', ['الهلال', 'الهلال السعودي', 'al hilal', 'hilal']],
   ['alnassr', ['النصر', 'النصر السعودي', 'نصر', 'al nassr', 'al-nassr', 'nassr']],
   ['alwasl', ['الوصل', 'الوصل الاماراتي', 'وصل', 'al wasl', 'al-wasl', 'wasl']],
@@ -3865,7 +3938,8 @@ BEIN_ALIAS_GROUPS.forEach(function (g) {
 });
 const BEIN_IGNORED_TOKENS = {
   fc: 1, sc: 1, cf: 1, afc: 1, ac: 1, club: 1, team: 1, de: 1, del: 1, el: 1, al: 1, la: 1, le: 1,
-  'نادي': 1, 'فريق': 1, 'اتحاد': 1, 'اهلي': 1, 'سيتي': 1, 'يونايتد': 1, 'رياضي': 1, 'شباب': 1,
+  'نادي': 1, 'فريق': 1, 'سبورتينغ': 1, 'سبورتنج': 1, 'اتحاد': 1, 'اهلي': 1, 'اهلى': 1,
+  'مدينه': 1, 'سيتي': 1, 'يونايتد': 1, 'رياضي': 1, 'رياضية': 1, 'ملكي': 1, 'شباب': 1, 'عربي': 1,
 };
 
 function beinJaroWinkler(s1, s2) {
@@ -3949,6 +4023,16 @@ function beinSameTeam(a, b) {
   return aa.length >= 4 && ab.length >= 4 && beinJaroWinkler(aa, ab) >= 0.85;
 }
 
+function beinIsTeamInText(teamName, text) {
+  if (!teamName || !text) return false;
+  const normTeam = beinStripAl(beinNormTeam(teamName));
+  if (normTeam.length < 3) return false;
+  const normText = beinStripAl(beinNormTeam(text));
+  if (normText.indexOf(normTeam) >= 0) return true;
+  const alias = BEIN_ALIASES.get(normTeam);
+  return Boolean(alias && alias.length >= 4 && normText.indexOf(alias) >= 0);
+}
+
 function beinScoreMatch(clicked, cand) {
   const hh = beinSameTeam(clicked.homeName, cand.homeName);
   const aa = beinSameTeam(clicked.awayName, cand.awayName);
@@ -3958,6 +4042,14 @@ function beinScoreMatch(clicked, cand) {
   const liveBonus = durMin >= 135 ? 60 : durMin >= 90 ? 15 : -80;
   if ((hh && aa) || (ha && ah)) {
     let sc = 1000 + liveBonus;
+    if (clicked.startEpochMs > 0 && cand.startEpochMs > 0) {
+      sc -= Math.min(250, Math.floor(Math.abs(clicked.startEpochMs - cand.startEpochMs) / 60000));
+    }
+    return sc;
+  }
+  const rawTitle = cand.rawTitle || '';
+  if (rawTitle && beinIsTeamInText(clicked.homeName, rawTitle) && beinIsTeamInText(clicked.awayName, rawTitle)) {
+    let sc = 920 + liveBonus;
     if (clicked.startEpochMs > 0 && cand.startEpochMs > 0) {
       sc -= Math.min(250, Math.floor(Math.abs(clicked.startEpochMs - cand.startEpochMs) / 60000));
     }
@@ -4029,16 +4121,79 @@ function parseYallakoraWebOs(html, nowMs) {
   return out;
 }
 
-function fetchBeinRawBuf(targetUrl, timeoutMs) {
-  return rawRequest(targetUrl, { 'User-Agent': MATCHES_UA, Accept: '*/*' }, timeoutMs || 12000, 5).then(function (out) {
-    return new Promise(function (resolve, reject) {
-      if (out.res.statusCode < 200 || out.res.statusCode >= 300) return resolve(null);
-      const chunks = [];
-      out.res.on('data', function (c) { chunks.push(c); });
-      out.res.on('end', function () { resolve(Buffer.concat(chunks)); });
-      out.res.on('error', reject);
+function fetchBeinDirectOnce(targetUrl, timeoutMs, maxRedirects) {
+  const left = maxRedirects == null ? 5 : maxRedirects;
+  return new Promise(function (resolve) {
+    let parsed;
+    try {
+      parsed = urlMod.parse(targetUrl);
+    } catch (_e) {
+      return resolve(null);
+    }
+    if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+      return resolve(null);
+    }
+    const mod = parsed.protocol === 'https:' ? https : http;
+    let settled = false;
+    const finish = function (val) {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const req = mod.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+        path: parsed.path || '/',
+        method: 'GET',
+        agent: false,
+        timeout: timeoutMs || 14000,
+        rejectUnauthorized: false,
+        headers: {
+          'User-Agent': BEIN_UA,
+          Accept: 'text/html,application/xml,application/xhtml+xml,*/*',
+          'Accept-Language': 'ar,en-US;q=0.8,en;q=0.6',
+          'Accept-Encoding': 'identity',
+          'Cache-Control': 'no-cache',
+          Connection: 'close',
+        },
+      },
+      function (res) {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers && res.headers.location && left > 0) {
+          res.resume();
+          const nextUrl = urlMod.resolve(targetUrl, res.headers.location);
+          return fetchBeinDirectOnce(nextUrl, timeoutMs, left - 1).then(finish);
+        }
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume();
+          return finish(null);
+        }
+        const chunks = [];
+        res.on('data', function (c) { chunks.push(c); });
+        res.on('end', function () {
+          const rawBuf = Buffer.concat(chunks);
+          decompressBody(rawBuf, res.headers && res.headers['content-encoding']).then(finish, function () {
+            finish(rawBuf);
+          });
+        });
+        res.on('error', function () { finish(null); });
+      }
+    );
+    req.on('timeout', function () {
+      try { req.destroy(); } catch (_e) {}
+      finish(null);
     });
-  }).catch(function () { return null; });
+    req.on('error', function () { finish(null); });
+    req.end();
+  });
+}
+
+function fetchBeinRawBuf(targetUrl, timeoutMs) {
+  return fetchBeinDirectOnce(targetUrl, timeoutMs || 14000, 5).then(function (buf) {
+    if (buf && buf.length > 0) return buf;
+    return fetchBeinDirectOnce(targetUrl, timeoutMs || 14000, 5);
+  });
 }
 
 function parseXmltvTsWebOs(raw) {
@@ -4052,82 +4207,147 @@ function parseXmltvTsWebOs(raw) {
   return isFinite(ms) ? ms : 0;
 }
 
-function fetchXmltvBeinWebOs(nowMs) {
+const BEIN_TEAM_SPLIT_RES = [
+  /\s+(?:ضد|أمام|امام|في مواجهة|x|vs\.?|v\.?)\s+/i,
+  /\s*×\s*/,
+  /\s+[-–—]\s+/,
+];
+
+function extractTeamsXmltvWebOs(title, subTitle, desc) {
+  const cands = [title, subTitle, desc];
+  for (let i = 0; i < cands.length; i++) {
+    const raw = cands[i];
+    if (!raw || !raw.trim()) continue;
+    let cleaned = raw
+      .trim()
+      .replace(/^(?:بث مباشر|مباشر|مباراة|match|live)\s*[:\-–—|]*\s*/i, '');
+    const prefixed = cleaned.match(/^[^:|\-–—]{2,48}[:|]\s*(.+)$/);
+    if (prefixed) {
+      let hasSplit = false;
+      for (let s = 0; s < BEIN_TEAM_SPLIT_RES.length; s++) {
+        if (BEIN_TEAM_SPLIT_RES[s].test(prefixed[1])) { hasSplit = true; break; }
+      }
+      if (hasSplit) cleaned = prefixed[1].trim();
+    }
+    cleaned = cleaned.replace(/\([^)]*\)/g, ' ').trim();
+    for (let r = 0; r < BEIN_TEAM_SPLIT_RES.length; r++) {
+      const parts = cleaned.split(BEIN_TEAM_SPLIT_RES[r]);
+      if (parts.length >= 2) {
+        const left = parts[0].split('|')[0].split('(')[0].trim();
+        const right = parts[1].split('|')[0].split('(')[0].trim();
+        if (left.length >= 2 && right.length >= 2) return [left, right];
+      }
+    }
+  }
+  return null;
+}
+
+function resolveArabicBeinXmltvChWebOs(channelId, displayNames) {
+  const idLower = String(channelId || '').toLowerCase();
+  const joined = (displayNames || []).join(' ').trim();
+  const combined = idLower + ' ' + joined.toLowerCase();
+  if (combined.indexOf('bein') < 0) return 0;
+  if (/xtra|extra|اكسترا|إكسترا|news|الاخبارية|afc|nba|max|ماكس|alkass|الكاس|fta|4k|hdr|_en|\.en|english|_fr|\.fr|french|_tr|\.tr|turk|_es|spain|espanol/.test(combined)) {
+    return 0;
+  }
+  const hasArabic =
+    idLower.indexOf('_ar') >= 0 ||
+    idLower.indexOf('.ar') >= 0 ||
+    /[\u0600-\u06ff]/.test(joined) ||
+    combined.indexOf('arabic') >= 0 ||
+    combined.indexOf('العربية') >= 0;
+  if (!hasArabic) return 0;
+  return beinExtractCh(channelId) || beinExtractCh(joined);
+}
+
+function parseXmltvBeinWebOs(xml, nowMs) {
+  const chMap = new Map();
+  const chRe = /<channel\b[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/channel>/gi;
+  let m;
+  while ((m = chRe.exec(xml)) !== null) {
+    const id = m[1];
+    const body = m[2];
+    const names = [];
+    const dnRe = /<display-name\b[^>]*>([\s\S]*?)<\/display-name>/gi;
+    let dm;
+    while ((dm = dnRe.exec(body)) !== null) {
+      names.push(cleanMatchText(dm[1]));
+    }
+    const cn = resolveArabicBeinXmltvChWebOs(id, names);
+    if (cn >= 1 && cn <= 9) chMap.set(id, cn);
+  }
+  if (!chMap.size) return [];
+
   const startOfDay = new Date(nowMs);
   startOfDay.setHours(0, 0, 0, 0);
   const dayStartMs = startOfDay.getTime();
   const paddedStart = dayStartMs - 3 * 3600000;
   const paddedEnd = dayStartMs + 27 * 3600000;
+  const entries = [];
+  const seen = {};
+  const pRe = /<programme\b([^>]*)>([\s\S]*?)<\/programme>/gi;
+  while ((m = pRe.exec(xml)) !== null) {
+    const attrs = m[1];
+    const cm = attrs.match(/channel="([^"]+)"/i);
+    const chNum = cm ? chMap.get(cm[1]) : 0;
+    if (!chNum) continue;
+    const sm = attrs.match(/start="([^"]+)"/i);
+    const em = attrs.match(/stop="([^"]+)"/i);
+    const startMs = parseXmltvTsWebOs(sm ? sm[1] : '');
+    const stopMs = parseXmltvTsWebOs(em ? em[1] : '');
+    if (!startMs || !stopMs || stopMs <= dayStartMs || startMs >= paddedEnd || stopMs <= paddedStart) continue;
+    const durMin = (stopMs - startMs) / 60000;
+    if (durMin < BEIN_MIN_XMLTV_DUR_MIN) continue;
+    const body = m[2];
+    const tm = body.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+    const stm = body.match(/<sub-title\b[^>]*>([\s\S]*?)<\/sub-title>/i);
+    const dm = body.match(/<desc\b[^>]*>([\s\S]*?)<\/desc>/i);
+    const title = cleanMatchText(tm ? tm[1] : '');
+    const sub = cleanMatchText(stm ? stm[1] : '');
+    const desc = cleanMatchText(dm ? dm[1] : '');
+    if (/إعادة|تسجيل|مسجل|ملخص|مجلة|استوديو|تقرير|replay|rerun|highlight|magazine|review|preview|mini[\s-]*match/i.test(title + ' ' + sub + ' ' + desc)) continue;
+    const pair = extractTeamsXmltvWebOs(title, sub, desc);
+    if (!pair) continue;
+    const h = pair[0];
+    const a = pair[1];
+    const cand = {
+      homeName: h,
+      awayName: a,
+      channelNumber: chNum,
+      startEpochMs: startMs,
+      stopEpochMs: stopMs,
+      rawTitle: sub ? title + ' - ' + sub : title,
+    };
+    const k = chNum + ':' + h.toLowerCase() + ':' + a.toLowerCase();
+    if (typeof seen[k] === 'number') {
+      const prev = entries[seen[k]];
+      if (stopMs - startMs > prev.stopEpochMs - prev.startEpochMs) {
+        entries[seen[k]] = cand;
+      }
+      continue;
+    }
+    seen[k] = entries.length;
+    entries.push(cand);
+  }
+  return entries;
+}
+
+function fetchXmltvBeinWebOs(nowMs) {
   let chain = Promise.resolve([]);
   BEIN_EPG_URLS.forEach(function (epgUrl) {
     chain = chain.then(function (acc) {
       if (acc.length > 0) return acc;
-      return fetchBeinRawBuf(epgUrl, 14000).then(function (gz) {
-        if (!gz) return [];
+      return fetchBeinRawBuf(epgUrl, 14000).then(function (buf) {
+        if (!buf || !buf.length) return [];
         try {
-          const xml = zlib.gunzipSync(gz).toString('utf8');
-          const chMap = new Map();
-          const chRe = /<channel\b[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/channel>/gi;
-          let m;
-          while ((m = chRe.exec(xml)) !== null) {
-            const id = m[1];
-            const body = m[2];
-            const low = (id + ' ' + body).toLowerCase();
-            if (low.indexOf('bein') < 0) continue;
-            if (/xtra|extra|اكسترا|إكسترا|news|الاخبارية|afc|nba|max|ماكس|alkass|الكاس|fta|4k|hdr|_en|\.en|english|_fr|\.fr|french|_tr|\.tr|turk/.test(low)) continue;
-            if (id.toLowerCase().indexOf('_ar') < 0 && id.toLowerCase().indexOf('.ar') < 0 && !/[\u0600-\u06ff]/.test(body)) continue;
-            const cn = beinExtractCh(id) || beinExtractCh(cleanMatchText(body));
-            if (cn >= 1 && cn <= 9) chMap.set(id, cn);
+          let xml = '';
+          if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
+            xml = zlib.gunzipSync(buf).toString('utf8');
+          } else {
+            xml = buf.toString('utf8');
           }
-          const entries = [];
-          const seen = {};
-          const pRe = /<programme\b([^>]*)>([\s\S]*?)<\/programme>/gi;
-          while ((m = pRe.exec(xml)) !== null) {
-            const attrs = m[1];
-            const cm = attrs.match(/channel="([^"]+)"/i);
-            const chNum = cm ? chMap.get(cm[1]) : 0;
-            if (!chNum) continue;
-            const sm = attrs.match(/start="([^"]+)"/i);
-            const em = attrs.match(/stop="([^"]+)"/i);
-            const startMs = parseXmltvTsWebOs(sm ? sm[1] : '');
-            const stopMs = parseXmltvTsWebOs(em ? em[1] : '');
-            if (!startMs || !stopMs || stopMs <= dayStartMs || startMs >= paddedEnd || stopMs <= paddedStart) continue;
-            const durMin = (stopMs - startMs) / 60000;
-            if (durMin < BEIN_MIN_XMLTV_DUR_MIN) continue;
-            const body = m[2];
-            const tm = body.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
-            const stm = body.match(/<sub-title\b[^>]*>([\s\S]*?)<\/sub-title>/i);
-            const dm = body.match(/<desc\b[^>]*>([\s\S]*?)<\/desc>/i);
-            const title = cleanMatchText(tm ? tm[1] : '');
-            const sub = cleanMatchText(stm ? stm[1] : '');
-            const desc = cleanMatchText(dm ? dm[1] : '');
-            if (/إعادة|تسجيل|مسجل|ملخص|مجلة|استوديو|تقرير|replay|rerun|highlight|magazine|review|preview|mini[\s-]*match/i.test(title + ' ' + sub + ' ' + desc)) continue;
-            const cleanedTitle = title.replace(/\([^)]*\)/g, ' ').trim();
-            const parts = cleanedTitle.split(/\s+(?:ضد|أمام|امام|vs\.?|v\.?|x)\s+|\s*×\s*/i);
-            if (parts.length < 2) continue;
-            const h = parts[0].split('|')[0].trim();
-            const a = parts[1].split('|')[0].trim();
-            if (h.length < 2 || a.length < 2) continue;
-            const cand = {
-              homeName: h,
-              awayName: a,
-              channelNumber: chNum,
-              startEpochMs: startMs,
-              stopEpochMs: stopMs,
-              rawTitle: sub ? title + ' - ' + sub : title,
-            };
-            const k = chNum + ':' + h.toLowerCase() + ':' + a.toLowerCase();
-            if (typeof seen[k] === 'number') {
-              const prev = entries[seen[k]];
-              if (stopMs - startMs > prev.stopEpochMs - prev.startEpochMs) {
-                entries[seen[k]] = cand;
-              }
-              continue;
-            }
-            seen[k] = entries.length;
-            entries.push(cand);
-          }
-          return entries;
+          if (!xml || xml.indexOf('<tv') < 0) return [];
+          return parseXmltvBeinWebOs(xml, nowMs);
         } catch (_e) {
           return [];
         }
@@ -4139,13 +4359,13 @@ function fetchXmltvBeinWebOs(nowMs) {
 
 function fetchBeinScheduleWebOs(nowMs) {
   return fetchXmltvBeinWebOs(nowMs).then(function (xmlEntries) {
-    if (xmlEntries && xmlEntries.length > 0) return xmlEntries;
+    if (xmlEntries && xmlEntries.length > 0) return { entries: xmlEntries, source: 'xmltv' };
     return fetchBeinRawBuf(BEIN_YK_URL, 12000).then(function (buf) {
       if (buf) {
         const entries = parseYallakoraWebOs(buf.toString('utf8'), nowMs);
-        if (entries.length > 0) return entries;
+        if (entries.length > 0) return { entries: entries, source: 'yallakora' };
       }
-      return [];
+      return { entries: [], source: 'none' };
     });
   });
 }
@@ -4153,14 +4373,20 @@ function fetchBeinScheduleWebOs(nowMs) {
 function getBeinScheduleWebOs(forceRefresh) {
   const st = beinCache;
   const nowMs = Date.now();
-  const expired = !st.entries.length || !st.fetchedAt || (st.expiresAt > 0 && nowMs >= st.expiresAt) || (nowMs - st.fetchedAt >= BEIN_CACHE_TTL_MS);
+  const expired =
+    !st.entries.length ||
+    !st.fetchedAt ||
+    (st.source !== 'xmltv' && (nowMs - st.fetchedAt >= BEIN_FALLBACK_RETRY_MS)) ||
+    (st.expiresAt > 0 && nowMs >= st.expiresAt) ||
+    (nowMs - st.fetchedAt >= BEIN_CACHE_TTL_MS);
   if (!forceRefresh && !expired) {
-    return Promise.resolve({ entries: st.entries, fetchedAt: st.fetchedAt, expiresAt: st.expiresAt });
+    return Promise.resolve({ entries: st.entries, source: st.source, fetchedAt: st.fetchedAt, expiresAt: st.expiresAt });
   }
   if (!st.inflight) {
-    st.inflight = fetchBeinScheduleWebOs(nowMs).then(function (entries) {
-      if (entries.length > 0) {
-        st.entries = entries;
+    st.inflight = fetchBeinScheduleWebOs(nowMs).then(function (res) {
+      if (res && res.entries && res.entries.length > 0) {
+        st.entries = res.entries;
+        st.source = res.source || 'xmltv';
         st.fetchedAt = Date.now();
         const exp = new Date(st.fetchedAt);
         exp.setHours(2, 0, 0, 0);
@@ -4175,7 +4401,7 @@ function getBeinScheduleWebOs(forceRefresh) {
     });
   }
   return st.inflight.then(function (entries) {
-    return { entries: entries, fetchedAt: st.fetchedAt, expiresAt: st.expiresAt };
+    return { entries: entries, source: st.source, fetchedAt: st.fetchedAt, expiresAt: st.expiresAt };
   });
 }
 

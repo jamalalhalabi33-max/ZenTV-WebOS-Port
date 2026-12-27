@@ -589,6 +589,7 @@ export async function clearTeamLogosAndMatchesIfPast2pm(nowMs = Date.now()): Pro
 export interface CachedBeinEpgEntry {
   entries: BeinScheduleEntry[];
   channelMap: Record<string, number>;
+  source?: string;
   fetchedAt: number;
   lastCleanupCutoffMs: number;
 }
@@ -621,13 +622,15 @@ export async function getCachedBeinEpg(): Promise<CachedBeinEpgEntry | null> {
 export async function saveCachedBeinEpg(
   entries: BeinScheduleEntry[],
   channelMap: Record<string, number>,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  source?: string
 ): Promise<void> {
   const cutoff = getLatestDaily2amCutoffMs(nowMs);
   writeBeinEpgLsCutoff(cutoff);
   const record: CachedBeinEpgEntry = {
     entries,
     channelMap,
+    source,
     fetchedAt: nowMs,
     lastCleanupCutoffMs: cutoff,
   };

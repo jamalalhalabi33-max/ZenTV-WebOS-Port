@@ -203,10 +203,17 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
       if (sourceMode !== 'bein_ar' || !list.length) return list;
 
       let entries: BeinScheduleEntry[] = [];
+      let source: string | undefined;
+      let cachedFallback: BeinScheduleEntry[] = [];
       if (!forceRefreshEpg) {
         const cachedEpg = await getCachedBeinEpg();
         if (cachedEpg && cachedEpg.entries.length > 0) {
-          entries = cachedEpg.entries;
+          if (cachedEpg.source === 'xmltv') {
+            entries = cachedEpg.entries;
+            source = cachedEpg.source;
+          } else {
+            cachedFallback = cachedEpg.entries;
+          }
         }
       }
 
@@ -214,15 +221,19 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
         try {
           const sched = await fetchBeinSchedule(forceRefreshEpg);
           entries = sched.entries || [];
+          source = sched.source;
         } catch {
-          // Keep existing cached list if offline
+          // Keep existing cached fallback if offline
         }
       }
 
+      if (!entries.length && cachedFallback.length > 0) {
+        entries = cachedFallback;
+      }
       if (!entries.length) return list;
       beinScheduleRef.current = entries;
       const { matches: annotated, channelMap } = annotateMatchesWithSchedule(list, entries);
-      await saveCachedBeinEpg(entries, channelMap, nowMs);
+      await saveCachedBeinEpg(entries, channelMap, nowMs, source);
       return annotated;
     },
     [sourceMode]

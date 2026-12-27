@@ -17,6 +17,7 @@ import {
   isBackEvent,
   isOkEvent,
   moveSpatialFocus,
+  setSpatialFocus,
 } from '../lib/dpad';
 import {
   getEmbedIframeSandbox,
@@ -56,6 +57,8 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
   onClose,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const embedBackBtnRef = useRef<HTMLButtonElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const hideTimerRef = useRef<number | null>(null);
@@ -276,9 +279,45 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
     };
   }, [clearHideTimer]);
 
-  // 1:1 port of MatchPlayerUiController.kt key handling:
-  // - Back exits immediately in both embed and HLS modes.
-  // - In embed mode, D-pad/OK pass directly to the sandboxed embed.
+  const focusEmbedBack = useCallback(() => {
+    const btn = embedBackBtnRef.current;
+    if (!btn) return;
+    try {
+      window.focus();
+    } catch {
+      // Ignore focus restriction
+    }
+    setSpatialFocus(btn, false);
+  }, []);
+
+  // In default embed match mode, never let the cross-origin iframe trap keyboard/remote focus
+  // so D-pad OK and TV remote Back/Exit keys always exit cleanly.
+  useEffect(() => {
+    if (!useEmbedOnly || !safeEmbedUrl) return;
+    const initialId = window.setTimeout(focusEmbedBack, 40);
+    let blurTimer: number | null = null;
+    const onWindowBlur = () => {
+      if (document.activeElement === iframeRef.current) {
+        if (blurTimer !== null) window.clearTimeout(blurTimer);
+        blurTimer = window.setTimeout(() => {
+          blurTimer = null;
+          if (document.activeElement === iframeRef.current) {
+            focusEmbedBack();
+          }
+        }, 160);
+      }
+    };
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.clearTimeout(initialId);
+      if (blurTimer !== null) window.clearTimeout(blurTimer);
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  }, [useEmbedOnly, safeEmbedUrl, focusEmbedBack]);
+
+  // 1:1 port of MatchPlayerUiController.kt key handling + guaranteed Back exit in embed mode:
+  // - Back / Exit remote keys exit immediately in both embed and HLS modes.
+  // - In embed mode, the single top-left Back button stays focused for D-pad/OK exit with zero player/server clutter.
   // - In HLS mode, pause/play-pause/space/rewind/fast-forward/next/prev are strictly blocked,
   //   and D-pad/OK/Menu reveal only the minimal top-left Back + server pills row.
   useEffect(() => {
@@ -290,6 +329,19 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
         return;
       }
       if (useEmbedOnly) {
+        const dir = getDirectionFromEvent(e);
+        if (dir) {
+          e.preventDefault();
+          e.stopPropagation();
+          focusEmbedBack();
+          return;
+        }
+        if (isOkEvent(e)) {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+          return;
+        }
         return;
       }
       const video = videoRef.current;
@@ -328,7 +380,7 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [scheduleHideControls, onClose, useEmbedOnly, controlsVisible, error]);
+  }, [scheduleHideControls, onClose, useEmbedOnly, controlsVisible, error, focusEmbedBack]);
 
   useEffect(() => {
     if (error) {
@@ -345,11 +397,10 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
   const title =
     match.homeName && match.awayName ? `${match.homeName} vs ${match.awayName}` : 'Live Match';
 
-  // Embed-only matches (1:1 port of MatchWebEmbedViewManager.kt):
-  // - Pure black zero-UI fullscreen edge-to-edge playback (no back pill, no title, no overlays).
+  // Embed-only matches:
+  // - Zero player/server/ad clutter — fullscreen edge-to-edge playback with only a minimal Back button.
   // - Hidden at opacity 0 until onLoad or REVEAL_FAILSAFE_MS (1000ms) so initial chrome never flashes.
-  // - Strictly sandboxed (no allow-popups, no allow-top-navigation, no allow-modals) to block
-  //   ad popups, forced redirects, and alert/confirm/prompt dialogs.
+  // - Strictly sandboxed (no allow-popups, no allow-top-navigation, no allow-modals).
   if (useEmbedOnly && safeEmbedUrl) {
     return (
       <div
@@ -359,6 +410,8 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
         className="fixed bottom-0 left-0 right-0 top-0 z-50 h-screen w-screen overflow-hidden bg-black"
       >
         <iframe
+          ref={iframeRef}
+          tabIndex={-1}
           src={safeEmbedUrl}
           title={title}
           sandbox={getEmbedIframeSandbox()}
@@ -372,11 +425,29 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
               revealTimerRef.current = null;
             }
             setEmbedRevealed(true);
+            window.setTimeout(focusEmbedBack, 80);
           }}
           className={`fixed bottom-0 left-0 right-0 top-0 h-screen w-screen border-0 bg-black transition-opacity duration-150 ${
             embedRevealed ? 'opacity-100' : 'opacity-0'
           }`}
         />
+
+        <button
+          ref={embedBackBtnRef}
+          type="button"
+          data-focusable="true"
+          data-focus-default="true"
+          data-match-back="true"
+          data-focus-scale="subtle"
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose();
+          }}
+          aria-label="Back"
+          className="zen-vod-icon-btn fixed left-[1rem] top-[1rem] z-30 flex h-[3rem] w-[3rem] items-center justify-center text-[#F4F1EA] opacity-85 hover:opacity-100 sm:left-[2rem] sm:top-[1.5rem]"
+        >
+          <ZenBackIcon className="h-[1.25rem] w-[1.25rem]" />
+        </button>
       </div>
     );
   }
