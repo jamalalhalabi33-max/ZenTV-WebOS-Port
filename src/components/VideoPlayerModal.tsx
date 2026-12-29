@@ -20,6 +20,7 @@ import type {
   StalkerPortal,
 } from '../types';
 import { destroyProxySession, resolveStream } from '../lib/api';
+import { applyHighestHlsQuality, HIGH_QUALITY_HLS_OPTIONS } from '../lib/hlsQuality';
 import {
   focusFirstInScope,
   getDirectionFromEvent,
@@ -255,14 +256,42 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       clearStallTimer();
       stallTimerRef.current = window.setTimeout(() => {
         if (cancelled) return;
+        const stalledAtStart = video.readyState < 2 && video.currentTime === 0;
         if (hlsRef.current) {
+          if (stalledAtStart && isWebOsRuntime()) {
+            // On LG webOS 5.x, hand stalled MSE streams directly to native hardware <video>
+            try {
+              hlsRef.current.destroy();
+            } catch {
+              // Ignore destroy errors
+            }
+            hlsRef.current = null;
+            const fallbackUrl = streamInfo.upstreamUrl || streamInfo.playUrl;
+            video.src = fallbackUrl;
+            video.load();
+            void Promise.resolve(video.play()).catch(() => {});
+            return;
+          }
+          if (stalledAtStart) {
+            setError('Stream could not start (unsupported video/audio codec or source stalled).');
+            setLoading(false);
+            setBuffering(false);
+            return;
+          }
+          if (hlsRef.current.manualLevel !== -1 && hlsRef.current.levels.length > 1) {
+            hlsRef.current.currentLevel = -1;
+          }
           try {
             hlsRef.current.startLoad();
           } catch {
             // Ignore reload error
           }
+        } else if (stalledAtStart) {
+          setError('Stream timed out while buffering. Press Retry or try another quality.');
+          setLoading(false);
+          setBuffering(false);
         }
-      }, 15000);
+      }, 14000);
     };
 
     const attach = () => {
@@ -280,6 +309,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
       const url = streamInfo.playUrl;
       const isHls = streamInfo.streamKind === 'hls' || /\.m3u8?(\?|$)/i.test(url);
+      const preferNative = Boolean(streamInfo.useNativePlayer);
 
       const safePlay = (): Promise<void> => {
         try {
@@ -339,13 +369,24 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
       armStallWatchdog();
 
-      if (isHls && Hls.isSupported()) {
+      if (!preferNative && isHls && Hls.isSupported()) {
         const hls = new Hls({
           enableWorker: !isWebOsRuntime(),
-          lowLatencyMode: isLive,
+          lowLatencyMode: false,
           startFragPrefetch: true,
-          backBufferLength: isLive ? 30 : 90,
-          maxBufferLength: isLive ? 18 : 45,
+          liveSyncDurationCount: 3,
+          liveMaxLatencyDurationCount: 8,
+          backBufferLength: isLive ? 15 : 90,
+          maxBufferLength: isLive ? 12 : 45,
+          maxMaxBufferLength: isLive ? 24 : 90,
+          maxBufferSize: 60 * 1000 * 1000,
+          maxBufferHole: 0.5,
+          highBufferWatchdogPeriod: 2,
+          nudgeOffset: 0.2,
+          nudgeMaxRetry: 5,
+          testBandwidth: false,
+          progressive: true,
+          ...HIGH_QUALITY_HLS_OPTIONS,
           manifestLoadingTimeOut: 8000,
           levelLoadingTimeOut: 8000,
           fragLoadingTimeOut: 12000,
@@ -359,12 +400,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         hls.attachMedia(video);
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (cancelled) return;
+          applyHighestHlsQuality(hls);
           setLoading(false);
           tryAutoplayVideo();
         });
         hls.on(Hls.Events.ERROR, (_evt, data) => {
           if (cancelled || !data.fatal) return;
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            if (hls.manualLevel !== -1 && hls.levels.length > 1) {
+              hls.currentLevel = -1;
+            }
             hls.startLoad();
           } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
             hls.recoverMediaError();
@@ -600,6 +645,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         }}
         onPause={() => setIsPlaying(false)}
         onWaiting={() => setBuffering(true)}
+        onCanPlay={() => {
+          setBuffering(false);
+          setLoading(false);
+        }}
         onPlaying={() => {
           clearStallTimer();
           setBuffering(false);

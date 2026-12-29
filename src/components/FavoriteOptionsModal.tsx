@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, EyeOff } from 'lucide-react';
+import { Check, EyeOff, Lock, Unlock } from 'lucide-react';
 import type { FavoriteCategory, StalkerFavorite } from '../types';
 import { focusFirstInScope } from '../lib/dpad';
 import {
@@ -352,9 +352,11 @@ export const CategoryColorModal: React.FC<CategoryColorModalProps> = ({
 interface FavCategoryOptionsModalProps {
   open: boolean;
   category: FavoriteCategory | null;
+  isLocked?: boolean;
   onRename: () => void;
   onChangeColor: () => void;
   onToggleHide4k8k: () => void;
+  onToggleLock?: () => void;
   onRemove: () => void;
   onClose: () => void;
 }
@@ -362,9 +364,11 @@ interface FavCategoryOptionsModalProps {
 export const FavCategoryOptionsModal: React.FC<FavCategoryOptionsModalProps> = ({
   open,
   category,
+  isLocked = false,
   onRename,
   onChangeColor,
   onToggleHide4k8k,
+  onToggleLock,
   onRemove,
   onClose,
 }) => {
@@ -406,6 +410,20 @@ export const FavCategoryOptionsModal: React.FC<FavCategoryOptionsModalProps> = (
             onClick={onToggleHide4k8k}
           />
         ) : null}
+        {onToggleLock && (
+          <ZenDialogMenuOption
+            label={isLocked ? 'Unlock category' : 'Lock category'}
+            icon={
+              isLocked ? (
+                <Unlock className="h-[1.125rem] w-[1.125rem]" />
+              ) : (
+                <Lock className="h-[1.125rem] w-[1.125rem]" />
+              )
+            }
+            active={isLocked}
+            onClick={onToggleLock}
+          />
+        )}
         <ZenDialogMenuOption
           label="Remove from favorites"
           icon={<ZenDeleteIcon className="h-[1.125rem] w-[1.125rem]" />}

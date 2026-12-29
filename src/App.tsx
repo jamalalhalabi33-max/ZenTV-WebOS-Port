@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Lock } from 'lucide-react';
 import type {
   AppSettings,
   FavoriteCategory,
@@ -10,6 +11,7 @@ import type {
   StalkerPortal,
 } from './types';
 import { connectPortal, ensureWebOsProxyService, getProxiedImageUrl, resolveStream } from './lib/api';
+import { getLockedCategoryIds, removeCategoryPin } from './lib/categoryLock';
 import { copyTextSafe } from './lib/clipboard';
 import {
   getDirectionFromEvent,
@@ -22,6 +24,7 @@ import {
   waitAndFocus,
 } from './lib/dpad';
 import { containsArabic, resolveFavoriteColorPreset } from './lib/favoritePalette';
+import { sortFavoriteCategories } from './lib/favoriteSort';
 import { filterAndRank } from './lib/searchMatcher';
 import { buildIosSquirclePath } from './lib/squircle';
 import {
@@ -68,6 +71,7 @@ import { useLongPress } from './hooks/useLongPress';
 import { AddPlaylistModal } from './components/AddPlaylistModal';
 import { AddPortalModal } from './components/AddPortalModal';
 import { AddSourceTypeModal } from './components/AddSourceTypeModal';
+import { CategoryPinModal, type CategoryPinMode } from './components/CategoryPinModal';
 import {
   CategoryColorModal,
   ChangeImageModal,
@@ -175,7 +179,7 @@ interface FavItemCardProps {
   onOptions: () => void;
 }
 
-/** 1:1 item_favorite_channel_card.xml */
+/** 1:1 item_favorite_channel_card.xml: clean 108dp squircle logo, centered 2-line name, gold star top-right */
 const FavItemCard: React.FC<FavItemCardProps> = React.memo(({ fav, imgUrl, isDefault, onOpen, onOptions }) => {
   const handlers = useLongPress(onOpen, onOptions);
   const displayName = fav.customName || fav.item.name;
@@ -189,11 +193,11 @@ const FavItemCard: React.FC<FavItemCardProps> = React.memo(({ fav, imgUrl, isDef
       data-card-variant="gold"
       data-fav-item-card="true"
       {...handlers}
-      className="relative flex min-h-[13.25rem] w-full flex-col items-center justify-center rounded-[1.25rem] border border-[#5C4A21] bg-[#1E1E1E] p-[0.75rem] text-center"
+      className="relative flex min-h-[12rem] w-full flex-col items-center justify-center rounded-[1.25rem] border border-[#5C4A21] bg-[#1E1E1E] px-[0.75rem] py-[0.875rem] text-center"
     >
       <div
         data-logo-stage="true"
-        className="flex h-[8.25rem] w-full shrink-0 items-center justify-center overflow-hidden rounded-[0.875rem] border border-[#2C2C2C] bg-[#141311] p-[0.5rem]"
+        className="flex h-[6.75rem] w-[6.75rem] shrink-0 items-center justify-center overflow-hidden rounded-[1.125rem] border border-[#2C2C2C] bg-[#141311] p-[0.5rem]"
       >
         <MediaImage
           src={imgUrl}
@@ -203,15 +207,8 @@ const FavItemCard: React.FC<FavItemCardProps> = React.memo(({ fav, imgUrl, isDef
           cacheScope="channel"
         />
       </div>
-      <div className="font-arabic mt-[0.625rem] line-clamp-2 min-h-[2.3rem] text-center text-[0.96875rem] font-bold leading-[1.18] text-[#F4F1EA]">
+      <div className="font-arabic mt-[0.625rem] line-clamp-2 min-h-[2.3rem] text-center text-[0.9375rem] font-bold leading-[1.18] text-[#F4F1EA]">
         {displayName}
-      </div>
-      <div className="mt-[0.1875rem] max-w-full truncate text-[0.75rem] text-[#9E9B93]">
-        <span>{fav.portalName}</span>
-        <span className="mx-[0.3rem]" aria-hidden="true">·</span>
-        <span>
-          {fav.mediaType === 'itv' ? 'Live' : 'Movie'}
-        </span>
       </div>
       <span
         aria-hidden="true"
@@ -225,13 +222,14 @@ const FavItemCard: React.FC<FavItemCardProps> = React.memo(({ fav, imgUrl, isDef
 
 interface FavCatCardProps {
   favCat: FavoriteCategory;
+  isLocked?: boolean;
   isDefault: boolean;
   onOpen: () => void;
   onOptions: () => void;
 }
 
-/** 1:1 item_favorite_category_card.xml + IosSquircleDrawable (no portal name, no star, Space Grotesk 19.5sp) */
-const FavCatCard: React.FC<FavCatCardProps> = React.memo(({ favCat, isDefault, onOpen, onOptions }) => {
+/** 1:1 item_favorite_category_card.xml + IosSquircleDrawable (76dp minHeight, Space Grotesk 19.5sp) */
+const FavCatCard: React.FC<FavCatCardProps> = React.memo(({ favCat, isLocked = false, isDefault, onOpen, onOptions }) => {
   const handlers = useLongPress(onOpen, onOptions);
   const preset = resolveFavoriteColorPreset(favCat.colorKey);
   const btnRef = useRef<HTMLButtonElement | null>(null);
@@ -304,7 +302,7 @@ const FavCatCard: React.FC<FavCatCardProps> = React.memo(({ favCat, isDefault, o
       data-card-variant="squircle"
       aria-label={favCat.title}
       {...handlers}
-      className="zen-fav-cat-bar flex min-h-[4.25rem] w-full items-center justify-center rounded-[1.25rem] px-[1.125rem] py-[0.875rem] text-center"
+      className="zen-fav-cat-bar flex min-h-[4.75rem] w-full items-center justify-center rounded-[1.25rem] px-[1.125rem] py-[0.875rem] text-center"
     >
       {geom && paths ? (
         <svg
@@ -349,6 +347,14 @@ const FavCatCard: React.FC<FavCatCardProps> = React.memo(({ favCat, isDefault, o
       >
         {favCat.title}
       </span>
+      {isLocked && (
+        <span
+          aria-label="Locked"
+          className="pointer-events-none absolute right-[1rem] top-1/2 z-10 flex h-[1.75rem] w-[1.75rem] -translate-y-1/2 items-center justify-center rounded-[0.4375rem] border border-[#D4AF37]/50 bg-[#181612]/90 text-[#D4AF37]"
+        >
+          <Lock className="h-[0.9375rem] w-[0.9375rem]" />
+        </span>
+      )}
     </button>
   );
 });
@@ -434,6 +440,7 @@ export default function App() {
   const [sourceTypeModalOpen, setSourceTypeModalOpen] = useState(false);
   const [portalModalOpen, setPortalModalOpen] = useState(false);
   const [editingPortal, setEditingPortal] = useState<StalkerPortal | null>(null);
+  const [portalFocusField, setPortalFocusField] = useState<'url' | 'mac'>('url');
   const [playlistModalOpen, setPlaylistModalOpen] = useState(false);
   const [editingPlaylist, setEditingPlaylist] = useState<M3uPlaylist | null>(null);
   const [sourceOptionsTarget, setSourceOptionsTarget] = useState<
@@ -455,6 +462,11 @@ export default function App() {
   const [renameFavItemTarget, setRenameFavItemTarget] = useState<StalkerFavorite | null>(null);
   const [imageFavItemTarget, setImageFavItemTarget] = useState<StalkerFavorite | null>(null);
   const [changeUrlFavItemTarget, setChangeUrlFavItemTarget] = useState<StalkerFavorite | null>(null);
+  const [lockedCatIds, setLockedCatIds] = useState<Set<string>>(() => getLockedCategoryIds());
+  const [pinModalState, setPinModalState] = useState<{
+    mode: CategoryPinMode;
+    category: FavoriteCategory;
+  } | null>(null);
 
   // Playback state
   const [playback, setPlayback] = useState<{
@@ -497,6 +509,7 @@ export default function App() {
       renameFavItemTarget ||
       imageFavItemTarget ||
       changeUrlFavItemTarget ||
+      pinModalState ||
       settingsModalOpen ||
       matchModalOpen
   );
@@ -926,6 +939,11 @@ export default function App() {
         return next;
       });
       setFavoriteCategories((prev) => {
+        const removed = prev.filter((c) => c.portalId === portalId);
+        for (let i = 0; i < removed.length; i++) {
+          removeCategoryPin(removed[i].id);
+        }
+        if (removed.length > 0) setLockedCatIds(getLockedCategoryIds());
         const next = prev.filter((c) => c.portalId !== portalId);
         saveFavoriteCategories(next);
         return next;
@@ -1045,6 +1063,8 @@ export default function App() {
       );
       if (exists) {
         deleteCachedList(makeFavoriteCategoryCacheKey(favCatId));
+        removeCategoryPin(favCatId);
+        setLockedCatIds(getLockedCategoryIds());
       } else {
         void warmFavoriteCategoryCache(created, portal, handleSavePortal);
       }
@@ -1324,10 +1344,13 @@ export default function App() {
     [favorites, debouncedSearchQuery]
   );
 
-  const filteredFavCats = useMemo(
-    () => filterAndRank(favoriteCategories, debouncedSearchQuery, (c) => `${c.title} ${c.portalName}`),
-    [favoriteCategories, debouncedSearchQuery]
-  );
+  const filteredFavCats = useMemo(() => {
+    const trimmed = debouncedSearchQuery.trim();
+    if (!trimmed) {
+      return sortFavoriteCategories(favoriteCategories);
+    }
+    return filterAndRank(favoriteCategories, trimmed, (c) => `${c.title} ${c.portalName}`);
+  }, [favoriteCategories, debouncedSearchQuery]);
 
   const tabAnimClass = tabSlideDir === 'up' ? 'zen-tab-enter-up' : 'zen-tab-enter-down';
 
@@ -1510,6 +1533,7 @@ export default function App() {
             }
             onToggleFavorite={(p, item) => handleToggleFavorite(p, item, 'stalker')}
             onToggleFavoriteCategory={handleToggleFavoriteCategory}
+            onNotify={showToast}
             onBackToHome={() => {
               const prevPortal = recallFocus('home') || `portal:${activePortal.id}`;
               setActivePortalId(null);
@@ -1594,6 +1618,7 @@ export default function App() {
               });
             }}
             onToggleFavorite={(p, item) => handleToggleFavorite(p, item, 'stalker')}
+            onNotify={showToast}
             onBackToFavorites={() => {
               const prevFavCat = `favcat:${activeFavCategory.id}`;
               activeNavTabRef.current = 'favorites';
@@ -1643,11 +1668,16 @@ export default function App() {
                         <FavCatCard
                           key={favCat.id}
                           favCat={favCat}
+                          isLocked={lockedCatIds.has(favCat.id)}
                           isDefault={idx === 0}
                           onOpen={() => {
                             const portal = portals.find((p) => p.id === favCat.portalId);
                             if (!portal) return;
                             rememberFocus('favorites', `favcat:${favCat.id}`);
+                            if (lockedCatIds.has(favCat.id)) {
+                              setPinModalState({ mode: 'verify-open', category: favCat });
+                              return;
+                            }
                             setActivePortalId(null);
                             setActivePlaylistId(null);
                             setActiveSection(null);
@@ -1819,6 +1849,7 @@ export default function App() {
         onChoosePortal={() => {
           setSourceTypeModalOpen(false);
           setEditingPortal(null);
+          setPortalFocusField('url');
           setPortalModalOpen(true);
         }}
         onChoosePlaylist={() => {
@@ -1835,6 +1866,7 @@ export default function App() {
       <AddPortalModal
         open={portalModalOpen}
         editingPortal={editingPortal}
+        initialFocusField={portalFocusField}
         onClose={() => {
           setPortalModalOpen(false);
           setEditingPortal(null);
@@ -1884,11 +1916,30 @@ export default function App() {
           const target = sourceOptionsTarget;
           setSourceOptionsTarget(null);
           if (target?.kind === 'portal') {
+            setPortalFocusField('url');
             setEditingPortal(target.portal);
             setPortalModalOpen(true);
           } else if (target?.kind === 'playlist') {
             setEditingPlaylist(target.playlist);
             setPlaylistModalOpen(true);
+          }
+        }}
+        onEditUrl={() => {
+          const target = sourceOptionsTarget;
+          setSourceOptionsTarget(null);
+          if (target?.kind === 'portal') {
+            setPortalFocusField('url');
+            setEditingPortal(target.portal);
+            setPortalModalOpen(true);
+          }
+        }}
+        onEditMac={() => {
+          const target = sourceOptionsTarget;
+          setSourceOptionsTarget(null);
+          if (target?.kind === 'portal') {
+            setPortalFocusField('mac');
+            setEditingPortal(target.portal);
+            setPortalModalOpen(true);
           }
         }}
         onDelete={() => {
@@ -1927,6 +1978,7 @@ export default function App() {
       <FavCategoryOptionsModal
         open={Boolean(favCatMenuTarget)}
         category={favCatMenuTarget}
+        isLocked={Boolean(favCatMenuTarget && lockedCatIds.has(favCatMenuTarget.id))}
         onRename={() => {
           setRenameFavCatTarget(favCatMenuTarget);
           setFavCatMenuTarget(null);
@@ -1940,6 +1992,16 @@ export default function App() {
             const nextHide = !favCatMenuTarget.hide4k8k;
             updateFavoriteCategory(favCatMenuTarget.id, { hide4k8k: nextHide });
             showToast(nextHide ? '4K & 8K channels hidden' : 'Showing all channels');
+          }
+          setFavCatMenuTarget(null);
+        }}
+        onToggleLock={() => {
+          if (favCatMenuTarget) {
+            const isLocked = lockedCatIds.has(favCatMenuTarget.id);
+            setPinModalState({
+              mode: isLocked ? 'verify-unlock' : 'set-new',
+              category: favCatMenuTarget,
+            });
           }
           setFavCatMenuTarget(null);
         }}
@@ -1957,6 +2019,41 @@ export default function App() {
           setFavCatMenuTarget(null);
         }}
         onClose={() => setFavCatMenuTarget(null)}
+      />
+
+      <CategoryPinModal
+        open={Boolean(pinModalState)}
+        mode={pinModalState?.mode || 'verify-open'}
+        categoryId={pinModalState?.category.id || ''}
+        categoryTitle={pinModalState?.category.title || ''}
+        onSuccess={() => {
+          const current = pinModalState;
+          setPinModalState(null);
+          if (!current) return;
+          if (current.mode === 'verify-open') {
+            setActivePortalId(null);
+            setActivePlaylistId(null);
+            setActiveSection(null);
+            setActiveFavCategoryId(current.category.id);
+          } else if (current.mode === 'set-new') {
+            setLockedCatIds(getLockedCategoryIds());
+            showToast('Category locked');
+            waitAndFocus({ focusKey: `favcat:${current.category.id}`, selector: 'main [data-focus-default="true"]' });
+          } else if (current.mode === 'verify-unlock') {
+            removeCategoryPin(current.category.id);
+            setLockedCatIds(getLockedCategoryIds());
+            showToast('Category unlocked');
+            waitAndFocus({ focusKey: `favcat:${current.category.id}`, selector: 'main [data-focus-default="true"]' });
+          }
+        }}
+        onClose={() => {
+          const returnId = pinModalState?.category.id;
+          setPinModalState(null);
+          waitAndFocus({
+            focusKey: returnId ? `favcat:${returnId}` : recallFocus('favorites'),
+            selector: 'main [data-focus-default="true"]',
+          });
+        }}
       />
 
       <RenameModal

@@ -1,5 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { parseTsStreamCodecs } from './tsCodecSniff';
+import { selectHighestHlsLevel } from './hlsQuality';
+import {
+  applyEspnStatusesToMatches,
+  formatMatchLocalTime,
+  getNextMatchRefreshDelayMs as getNextMatchLifecycleDelayMs,
+  hasMatchInEndgameWindow,
+  isMatchEndedOrExpired,
+  isMatchLiveNow,
+} from './matchesSchedule';
 import {
   LONG_PRESS_TIMEOUT_MS,
   resolveKeyRelease,
@@ -257,7 +267,7 @@ describe('matchesSchedule (2:00 PM daily cleanup & match-time refresh)', () => {
       { id: '2', externalMatchId: '2', homeName: 'C', awayName: 'D', homeLogo: 'https://a/1.png', awayLogo: 'https://a/3.png', rawTimeText: '', startEpochMs: laterMatch, localTimeText: '17:00', status: 'not_started' as const, watchUrl: '' },
       { id: '3', externalMatchId: '3', homeName: 'E', awayName: 'F', homeLogo: 'https://a/4.png', awayLogo: '', rawTimeText: '', startEpochMs: nextMatch, localTimeText: '15:30', status: 'not_started' as const, watchUrl: '' },
     ];
-    assert.equal(getNextMatchRefreshDelayMs(sample, now), 30 * 60_000 + 2_500);
+    assert.equal(getNextMatchRefreshDelayMs(sample, now), 30 * 60_000 - 90_000 + 500);
     assert.deepEqual(collectMatchLogoUrls(sample), [
       'https://a/1.png',
       'https://a/2.png',
@@ -1142,5 +1152,532 @@ describe('dpad isBackEvent (LG webOS Back, Exit, Escape, & Backspace)', () => {
   });
 });
 
+describe('categoryLock (1:1 CategoryLockManager port)', () => {
+  it('sets, verifies, rejects wrong PINs, and removes locks cleanly with salted hashing', async () => {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: Storage }).localStorage;
+    (globalThis as { localStorage?: Storage }).localStorage = {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+      clear: () => { store.clear(); },
+      key: (i: number) => Array.from(store.keys())[i] || null,
+      get length() { return store.size; },
+    } as Storage;
 
+    try {
+      const {
+        hashCategoryPin,
+        getLockedCategoryIds,
+        isCategoryLocked,
+        setCategoryPin,
+        verifyCategoryPin,
+        removeCategoryPin,
+      } = await import('./categoryLock');
 
+      assert.notEqual(hashCategoryPin('1234', 'salt-a'), hashCategoryPin('1234', 'salt-b'));
+      assert.equal(setCategoryPin('cat_1', '123'), false);
+      assert.equal(setCategoryPin('cat_1', 'abcd'), false);
+      assert.equal(setCategoryPin('cat_1', '2580'), true);
+      assert.equal(isCategoryLocked('cat_1'), true);
+      assert.equal(getLockedCategoryIds().has('cat_1'), true);
+      assert.equal(verifyCategoryPin('cat_1', '2580'), true);
+      assert.equal(verifyCategoryPin('cat_1', '0000'), false);
+      removeCategoryPin('cat_1');
+      assert.equal(isCategoryLocked('cat_1'), false);
+      assert.equal(verifyCategoryPin('cat_1', '2580'), false);
+    } finally {
+      if (prevStorage === undefined) {
+        delete (globalThis as { localStorage?: Storage }).localStorage;
+      } else {
+        (globalThis as { localStorage?: Storage }).localStorage = prevStorage;
+      }
+    }
+  });
+});
+
+describe('favoriteSort (1:1 FavoriteCategorySort port)', () => {
+  it('orders Arabic titles before Latin titles and numeric-only titles last', async () => {
+    const { sortFavoriteCategories, scriptTier } = await import('./favoriteSort');
+    assert.equal(scriptTier('رياضة'), 0);
+    assert.equal(scriptTier('1. أخبار'), 0);
+    assert.equal(scriptTier('beIN SPORTS'), 1);
+    assert.equal(scriptTier('12345'), 2);
+
+    const sorted = sortFavoriteCategories([
+      { title: '999' },
+      { title: 'Sports HD' },
+      { title: 'أخبار' },
+      { title: 'Apple' },
+      { title: 'رياضة' },
+    ]).map((x) => x.title);
+
+    assert.equal(sorted[0], 'أخبار');
+    assert.equal(sorted[1], 'رياضة');
+    assert.equal(sorted[2], 'Apple');
+    assert.equal(sorted[3], 'Sports HD');
+    assert.equal(sorted[4], '999');
+  });
+});
+
+describe('getEffectiveBeinCategoryIds (multi-category migration)', () => {
+  it('deduplicates array IDs and merges legacy single beinFavoriteCategoryId', async () => {
+    const { getEffectiveBeinCategoryIds } = await import('./beinResolver');
+    assert.deepEqual(
+      getEffectiveBeinCategoryIds({
+        beinFavoriteCategoryIds: ['cat_a', 'cat_b', 'cat_a', '  '],
+        beinFavoriteCategoryId: 'cat_c',
+      }),
+      ['cat_a', 'cat_b', 'cat_c']
+    );
+    assert.deepEqual(
+      getEffectiveBeinCategoryIds({ beinFavoriteCategoryId: 'legacy_1' }),
+      ['legacy_1']
+    );
+    assert.deepEqual(getEffectiveBeinCategoryIds({}), []);
+  });
+});
+
+describe('StalkerFastCatalog (1:1 StalkerFastCatalog.kt port)', () => {
+  it('deduplicates batches, slices windows, caches search hits, and invalidates on new ingest', async () => {
+    const { StalkerFastCatalog } = await import('./stalkerFastCatalog');
+    const cat = new StalkerFastCatalog({
+      contextKey: 'p1:itv:*',
+      portalId: 'p1',
+      mediaType: 'itv',
+      categoryId: '*',
+      isAllCategory: true,
+    });
+    const mk = (id: string, name: string, categoryId = '10') => ({
+      id,
+      portalId: 'p1',
+      name,
+      cmd: `cmd://${id}`,
+      mediaType: 'itv' as const,
+      kind: 'channel' as const,
+      categoryId,
+    });
+    const added1 = cat.ingestBatch([
+      mk('1', 'beIN SPORTS 1 HD', '10'),
+      mk('2', 'beIN SPORTS 2 HD', '10'),
+      mk('1', 'beIN SPORTS 1 HD dup', '10'),
+      mk('3', 'Sky Sports Main Event', '20'),
+    ]);
+    assert.equal(added1.length, 3);
+    assert.equal(cat.size, 3);
+    assert.deepEqual(cat.getWindow(0, 2).map((x) => x.id), ['1', '2']);
+    assert.deepEqual(Array.from(cat.distinctCategoryIds()).sort(), ['10', '20']);
+
+    const r1 = cat.searchWindow('bein', 0, 10);
+    assert.equal(r1.total, 2);
+    assert.equal(r1.items.length, 2);
+
+    // Repeat query hits cache cleanly
+    const r2 = cat.searchWindow('bein', 0, 10);
+    assert.equal(r2.total, 2);
+
+    // New batch invalidates queryIndexCache
+    cat.ingestBatch([mk('4', 'beIN SPORTS 3 HD', '10')]);
+    const r3 = cat.searchWindow('bein', 0, 10);
+    assert.equal(r3.total, 3);
+  });
+});
+
+describe('footballLogosCc (1:1 FootballLogosCcRepository.kt port)', () => {
+  it('resolves aliases, enforces country/region guards, and builds exact asset URLs', async () => {
+    const {
+      loadFootballLogosCatalogFromJson,
+      resolveFootballLogoUrl,
+      jaroWinkler,
+    } = await import('./footballLogosCc');
+
+    const mockCatalog = JSON.stringify({
+      assetBase: 'https://assets.football-logos.cc/logos',
+      countries: {
+        england: {
+          iso2: 'gb',
+          clubs: {
+            tottenham: { name: 'Tottenham Hotspur', hash: 'h1', league: 'Premier League' },
+            brighton: { name: 'Brighton & Hove Albion', hash: 'h2', league: 'Premier League' },
+            'hull-city': { name: 'Hull City', hash: 'h3', league: 'Championship' },
+            'leeds-united': { name: 'Leeds United', hash: 'h4', league: 'Championship' },
+            everton: { name: 'Everton', hash: 'h5', league: 'Premier League' },
+            'manchester-city': { name: 'Manchester City', hash: 'h6', league: 'Premier League' },
+            'manchester-united': { name: 'Manchester United', hash: 'h7', league: 'Premier League' },
+            wrexham: { name: 'Wrexham', hash: 'h8', league: 'Championship' },
+            southampton: { name: 'Southampton', hash: 'h9', league: 'Championship' },
+            'west-ham': { name: 'West Ham United', hash: 'h10', league: 'Premier League' },
+          },
+        },
+        'saudi-arabia': {
+          iso2: 'sa',
+          clubs: {
+            'al-hilal': { name: 'Al-Hilal SFC', hash: 'ksa1', league: 'Saudi Pro League' },
+          },
+        },
+        sudan: {
+          iso2: 'sd',
+          clubs: {
+            'al-hilal': { name: 'Al-Hilal Omdurman', hash: 'sud1', league: 'Sudan Premier League' },
+          },
+        },
+      },
+    });
+
+    const idx = loadFootballLogosCatalogFromJson(mockCatalog);
+    assert.equal(idx.totalEntries, 12);
+    assert.equal(
+      resolveFootballLogoUrl(idx, 'Tottenham Hotspur', 'English Premier League'),
+      'https://assets.football-logos.cc/logos/england/512x512/tottenham.h1.png'
+    );
+    assert.equal(
+      resolveFootballLogoUrl(idx, 'Man City', 'English Premier League'),
+      'https://assets.football-logos.cc/logos/england/512x512/manchester-city.h6.png'
+    );
+    assert.equal(
+      resolveFootballLogoUrl(idx, 'Wrexham AFC', 'EFL Championship'),
+      'https://assets.football-logos.cc/logos/england/512x512/wrexham.h8.png'
+    );
+    // Country-code & region guards
+    assert.equal(
+      resolveFootballLogoUrl(idx, 'Al Hilal (KSA)', 'AFC Champions League'),
+      'https://assets.football-logos.cc/logos/saudi-arabia/512x512/al-hilal.ksa1.png'
+    );
+    assert.equal(
+      resolveFootballLogoUrl(idx, 'Al Hilal SC', 'CAF Champions League'),
+      'https://assets.football-logos.cc/logos/sudan/512x512/al-hilal.sud1.png'
+    );
+    // Exact City vs United conflict guard
+    assert.ok(jaroWinkler('manchester city', 'manchester united') < 0.96);
+    assert.equal(resolveFootballLogoUrl(idx, 'Manchester Nonexistent', 'English Premier League'), '');
+  });
+});
+
+describe('matchLogoPolish (1:1 TvImageLoader.kt MatchLogoPolishTransformation pixel pipeline)', () => {
+  it('identifies transparent football-logos.cc URLs, removes white boxes, detects dark crests, and adds white outer halo', async () => {
+    const {
+      isTransparentMatchLogoUrl,
+      removeSolidWhiteBackgroundPixels,
+      needsLightContourStrokePixels,
+      addWhiteOuterStrokePixels,
+    } = await import('./matchLogoPolish');
+
+    assert.equal(isTransparentMatchLogoUrl('https://assets.football-logos.cc/logos/england/512x512/tottenham.abc.png'), true);
+    assert.equal(isTransparentMatchLogoUrl('https://siretv.net/uploads/arsenal.png'), false);
+
+    // 20x20 white box with dark crest in center
+    const w = 20;
+    const h = 20;
+    const buf = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const o = (y * w + x) * 4;
+        const inCrest = x >= 6 && x <= 13 && y >= 6 && y <= 13;
+        buf[o] = inCrest ? 18 : 255;
+        buf[o + 1] = inCrest ? 24 : 255;
+        buf[o + 2] = inCrest ? 48 : 255;
+        buf[o + 3] = 255;
+      }
+    }
+    const stripped = removeSolidWhiteBackgroundPixels(buf, w, h);
+    assert.equal(stripped.data[3], 0); // corner cleared
+    assert.equal(stripped.data[(10 * w + 10) * 4 + 3], 255); // center preserved
+
+    // Dark crest on transparent background -> needs white outer stroke
+    assert.equal(needsLightContourStrokePixels(stripped.data, w, h), true);
+
+    // Bright crest on transparent background -> no white stroke needed
+    const bright = new Uint8ClampedArray(stripped.data);
+    for (let i = 0; i < w * h; i++) {
+      if (bright[i * 4 + 3] > 0) {
+        bright[i * 4] = 240;
+        bright[i * 4 + 1] = 220;
+        bright[i * 4 + 2] = 60;
+      }
+    }
+    assert.equal(needsLightContourStrokePixels(bright, w, h), false);
+
+    // Stroke expands canvas by pad*2 and places white halo pixels outside dark crest edge
+    const stroked = addWhiteOuterStrokePixels(stripped.data, w, h);
+    assert.ok(stroked.width > w && stroked.height > h);
+    const pad = (stroked.width - w) / 2;
+    const haloIdx = ((6 + pad - 1) * stroked.width + (10 + pad)) * 4;
+    assert.ok(stroked.data[haloIdx + 3] > 180);
+    assert.ok(stroked.data[haloIdx] > 230 && stroked.data[haloIdx + 1] > 230 && stroked.data[haloIdx + 2] > 230);
+  });
+});
+
+describe('directBeinMatches parsers (beIN Opta API + ESPN verification)', () => {
+  it('parses channel IDs, live football events only, ESPN fixtures, and extracts teams/league cleanly', async () => {
+    const {
+      parseDirectOptaChannelIdsJson,
+      parseDirectOptaEventsJson,
+      parseEspnScoreboardJson,
+      refineDirectEntriesWithEspn,
+      extractDirectTeamsAndLeague,
+    } = await import('../../server/directBeinMatches');
+
+    const chIds = parseDirectOptaChannelIdsJson(JSON.stringify({
+      rows: [
+        { name: 'beIN SPORTS 1', id: 'ch1' },
+        { name: 'beIN SPORTS 5', id: 'ch5' },
+        { name: 'beIN SPORTS XTRA 1', id: 'x1' },
+        { name: 'beIN SPORTS MAX 1', id: 'm1' },
+      ],
+    }));
+    assert.equal(chIds.size, 2);
+    assert.equal(chIds.get(1), 'ch1');
+    assert.equal(chIds.get(5), 'ch5');
+
+    const dayStart = Date.parse('2026-12-29T00:00:00Z');
+    const dayEnd = dayStart + 24 * 3600_000;
+    const now = Date.parse('2026-12-29T17:00:00Z');
+    const events = parseDirectOptaEventsJson(JSON.stringify({
+      rows: [
+        {
+          live: true,
+          replay: false,
+          sportType: { name: 'Football' },
+          title: 'Everton vs Manchester City - English Premier League',
+          startDate: '2026-12-29T20:15:00Z',
+          endDate: '2026-12-29T22:45:00Z',
+        },
+        {
+          live: true,
+          replay: false,
+          sportType: { name: 'Basketball' },
+          title: 'Minnesota vs Denver - NBA',
+          startDate: '2026-12-29T21:00:00Z',
+          endDate: '2026-12-29T23:30:00Z',
+        },
+        {
+          live: true,
+          replay: true,
+          sportType: { name: 'Football' },
+          title: 'Chelsea vs Arsenal - Premier League',
+          startDate: '2026-12-29T18:00:00Z',
+          endDate: '2026-12-29T20:00:00Z',
+        },
+      ],
+    }), 1, dayStart, dayEnd, now);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].homeName, 'Everton');
+    assert.equal(events[0].awayName, 'Manchester City');
+    assert.equal(events[0].channelNumber, 1);
+
+    const espn = parseEspnScoreboardJson(JSON.stringify({
+      events: [
+        {
+          date: '2026-12-29T20:00:00Z',
+          competitions: [{ competitors: [
+            { homeAway: 'home', team: { displayName: 'Everton' } },
+            { homeAway: 'away', team: { displayName: 'Manchester City' } },
+          ] }],
+          status: { type: { state: 'pre', name: 'STATUS_SCHEDULED', description: 'Scheduled' } },
+        },
+      ],
+    }));
+    const refined = refineDirectEntriesWithEspn(events, espn, true, dayStart, dayEnd, now);
+    assert.equal(refined.length, 1);
+    assert.equal(refined[0].startEpochMs, Date.parse('2026-12-29T20:00:00Z'));
+
+    const parsedTeams = extractDirectTeamsAndLeague('Wrexham vs Blackburn Rovers - EFL Championship');
+    assert.deepEqual(parsedTeams, {
+      cleanHome: 'Wrexham',
+      cleanAway: 'Blackburn Rovers',
+      rawHome: 'Wrexham',
+      rawAway: 'Blackburn Rovers',
+      league: 'EFL Championship',
+    });
+  });
+});
+
+describe('beinResolver pickAllChannelsForNumber (server tags & global exclusion)', () => {
+  it('ignores Server/Backup suffixes, excludes global variants, and returns all matching servers in best tier', async () => {
+    const { pickAllChannelsForNumber, extractExplicitChannelNumber } = await import('./beinResolver');
+
+    assert.equal(extractExplicitChannelNumber('beIN SPORTS 2 FHD Server 4'), 2);
+    assert.equal(extractExplicitChannelNumber('beIN SPORTS 5 Backup 1'), 5);
+    assert.equal(extractExplicitChannelNumber('beIN SPORTS 3 S2'), 3);
+
+    const channels = [
+      { name: 'beIN SPORTS 2 HD S1' },
+      { name: 'beIN SPORTS 2 FHD Server 2' },
+      { name: 'beIN SPORTS 2 Global HD' },
+      { name: 'beIN SPORTS 2 EN' },
+      { name: 'beIN SPORTS 1 HD' },
+    ];
+    const picked = pickAllChannelsForNumber(channels, 2, (c) => c.name);
+    assert.deepEqual(picked.map((c) => c.name), [
+      'beIN SPORTS 2 HD S1',
+      'beIN SPORTS 2 FHD Server 2',
+    ]);
+  });
+});
+
+describe('matches lifecycle, local time, and ESPN whistle detection', () => {
+  const makeMatch = (overrides: Record<string, unknown> = {}) => ({
+    id: 'm1',
+    externalMatchId: 'bein_ch_1',
+    homeName: 'Everton',
+    awayName: 'Manchester City',
+    homeLogo: 'https://assets.football-logos.cc/ev.png',
+    awayLogo: 'https://assets.football-logos.cc/mc.png',
+    rawTimeText: '20:15',
+    startEpochMs: Date.UTC(2026, 11, 29, 20, 15, 0),
+    stopEpochMs: Date.UTC(2026, 11, 29, 22, 20, 0),
+    localTimeText: '20:15',
+    status: 'not_started' as const,
+    watchUrl: 'bein://channel/1',
+    beinChannelNumber: 1,
+    ...overrides,
+  });
+
+  it('formats kickoff time strictly in device local timezone from startEpochMs', () => {
+    const m = makeMatch({ localTimeText: '00:00' });
+    const d = new Date(m.startEpochMs);
+    const expected = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    assert.equal(formatMatchLocalTime(m), expected);
+  });
+
+  it('transitions upcoming -> red live 90s early -> endgame check at +95m -> expired at stopEpochMs', () => {
+    const m = makeMatch();
+    assert.equal(isMatchLiveNow(m, m.startEpochMs - 10 * 60_000), false);
+    assert.equal(isMatchLiveNow(m, m.startEpochMs - 60_000), true);
+    assert.equal(hasMatchInEndgameWindow([m], m.startEpochMs + 40 * 60_000), false);
+    assert.equal(hasMatchInEndgameWindow([m], m.startEpochMs + 96 * 60_000), true);
+    assert.equal(isMatchEndedOrExpired(m, m.stopEpochMs! + 1_000), true);
+    const delay = getNextMatchLifecycleDelayMs([m], m.startEpochMs - 10 * 60_000);
+    assert.ok(delay !== null && delay > 8 * 60_000 && delay < 9 * 60_000);
+  });
+
+  it('applies ESPN full-time whistle snapshot to mark match finished and hide it', () => {
+    const m = makeMatch({ status: 'live' });
+    const res = applyEspnStatusesToMatches([m], [
+      {
+        homeName: 'Everton',
+        awayName: 'Man City',
+        kickoffMs: m.startEpochMs,
+        state: 'post',
+        isFinished: true,
+        homeScore: '1',
+        awayScore: '2',
+      },
+    ]);
+    assert.equal(res.changed, true);
+    assert.equal(res.matches[0].status, 'finished');
+    assert.equal(res.matches[0].homeScore, '1');
+    assert.equal(res.matches[0].awayScore, '2');
+    assert.equal(isMatchEndedOrExpired(res.matches[0], m.startEpochMs + 100 * 60_000), true);
+  });
+});
+
+describe('tsCodecSniff MPEG-TS PAT/PMT & audio layer detection', () => {
+  function buildTsPacket(pid: number, pusi: boolean, payload: number[]): Uint8Array {
+    const pkt = new Uint8Array(188);
+    pkt.fill(0xff);
+    pkt[0] = 0x47;
+    pkt[1] = (pusi ? 0x40 : 0x00) | ((pid >> 8) & 0x1f);
+    pkt[2] = pid & 0xff;
+    pkt[3] = 0x10; // payload only
+    for (let i = 0; i < payload.length && 4 + i < 188; i++) pkt[4 + i] = payload[i];
+    return pkt;
+  }
+
+  function makeStream(videoType: number, audioType: number, mpegLayerBits?: number): Uint8Array {
+    const pat = buildTsPacket(0x0000, true, [
+      0x00, // pointer_field
+      0x00, 0xb0, 0x0d, 0x00, 0x01, 0xc1, 0x00, 0x00,
+      0x00, 0x01, 0xf0, 0x00, // program 1 -> PMT PID 0x1000
+      0x00, 0x00, 0x00, 0x00, // CRC placeholder
+    ]);
+    const pmt = buildTsPacket(0x1000, true, [
+      0x00, // pointer_field
+      0x02, 0xb0, 0x17, 0x00, 0x01, 0xc1, 0x00, 0x00,
+      0xe1, 0x00, 0xf0, 0x00,
+      videoType, 0xe1, 0x00, 0xf0, 0x00, // video PID 0x0100
+      audioType, 0xe1, 0x01, 0xf0, 0x00, // audio PID 0x0101
+      0x00, 0x00, 0x00, 0x00, // CRC placeholder
+    ]);
+    const pes: Uint8Array[] = [pat, pmt];
+    if (mpegLayerBits !== undefined) {
+      // MPEG-1 (version bits = 11 -> 0x18), layer bits << 1
+      const hdr1 = 0xe0 | 0x18 | ((mpegLayerBits & 0x03) << 1);
+      pes.push(
+        buildTsPacket(0x0101, true, [
+          0x00, 0x00, 0x01, 0xc0, 0x00, 0x20, 0x80, 0x00, 0x00,
+          0xff, hdr1, 0x80, 0x00,
+        ])
+      );
+    }
+    const out = new Uint8Array(pes.length * 188);
+    pes.forEach((p, idx) => out.set(p, idx * 188));
+    return out;
+  }
+
+  it('classifies H.264 + AAC as directly browser playable', () => {
+    const info = parseTsStreamCodecs(makeStream(0x1b, 0x0f));
+    assert.equal(info.videoCodec, 'h264');
+    assert.equal(info.audioCodec, 'aac');
+    assert.equal(info.needsBrowserTranscode, false);
+    assert.equal(info.preferNativePlayer, false);
+  });
+
+  it('detects HEVC + MP2 Layer II as needing transcode / native player', () => {
+    const info = parseTsStreamCodecs(makeStream(0x24, 0x03, 0x02));
+    assert.equal(info.videoCodec, 'hevc');
+    assert.equal(info.audioCodec, 'mp2');
+    assert.equal(info.hasHevc, true);
+    assert.equal(info.needsVideoTranscode, true);
+    assert.equal(info.needsAudioTranscode, true);
+    assert.equal(info.needsBrowserTranscode, true);
+    assert.equal(info.preferNativePlayer, true);
+  });
+
+  it('distinguishes H.264 + MP3 Layer III from MP2', () => {
+    const info = parseTsStreamCodecs(makeStream(0x1b, 0x03, 0x01));
+    assert.equal(info.videoCodec, 'h264');
+    assert.equal(info.audioCodec, 'mp3');
+    assert.equal(info.needsBrowserTranscode, false);
+  });
+
+  it('flags AC-3 audio streams for transcode / native player', () => {
+    const info = parseTsStreamCodecs(makeStream(0x1b, 0x81));
+    assert.equal(info.audioCodec, 'ac3');
+    assert.equal(info.needsVideoTranscode, false);
+    assert.equal(info.needsAudioTranscode, true);
+    assert.equal(info.needsBrowserTranscode, true);
+  });
+});
+
+describe('selectHighestHlsLevel', () => {
+  it('picks 4K over 1080p and 720p regardless of manifest order', () => {
+    const idx = selectHighestHlsLevel([
+      { width: 1280, height: 720, frameRate: 50, bitrate: 3_500_000 },
+      { width: 3840, height: 2160, frameRate: 50, bitrate: 18_000_000 },
+      { width: 1920, height: 1080, frameRate: 50, bitrate: 8_000_000 },
+    ]);
+    assert.equal(idx, 1);
+  });
+
+  it('prefers higher frame rate and then higher bitrate at matching resolution', () => {
+    const idx = selectHighestHlsLevel([
+      { width: 1920, height: 1080, frameRate: 25, bitrate: 10_000_000 },
+      { width: 1920, height: 1080, frameRate: 50, bitrate: 7_500_000 },
+      { width: 1920, height: 1080, frameRate: 50, bitrate: 9_500_000 },
+    ]);
+    assert.equal(idx, 2);
+  });
+
+  it('ignores iframe-only variants and handles empty/single-level manifests', () => {
+    assert.equal(selectHighestHlsLevel([]), -1);
+    assert.equal(selectHighestHlsLevel([{ width: 1920, height: 1080, bitrate: 6_000_000 }]), 0);
+    assert.equal(
+      selectHighestHlsLevel([
+        { width: 1920, height: 1080, bitrate: 6_000_000 },
+        { width: 3840, height: 2160, bitrate: 20_000_000, iframes: true },
+      ]),
+      0
+    );
+  });
+});

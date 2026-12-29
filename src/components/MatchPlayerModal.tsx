@@ -27,6 +27,7 @@ import {
 } from '../lib/matchEmbedCleaner';
 import { exitFullscreenSafe, getFullscreenElement, requestFullscreenSafe } from '../lib/fullscreen';
 import { isWebOsRuntime } from '../lib/storage';
+import { applyHighestHlsQuality, HIGH_QUALITY_HLS_OPTIONS } from '../lib/hlsQuality';
 
 interface MatchPlayerModalProps {
   match: SportMatch;
@@ -224,12 +225,14 @@ export const MatchPlayerModal: React.FC<MatchPlayerModalProps> = ({
         levelLoadingMaxRetry: 3,
         fragLoadingMaxRetry: 4,
         startLevel: -1,
+        ...HIGH_QUALITY_HLS_OPTIONS,
       });
       hlsRef.current = hls;
       hls.loadSource(targetUrl);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (cancelled) return;
+        applyHighestHlsQuality(hls);
         setLoading(false);
         tryAutoplayVideo();
       });

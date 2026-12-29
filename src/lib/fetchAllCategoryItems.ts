@@ -1,8 +1,10 @@
 import type { StalkerMediaItem, StalkerMediaType, StalkerPortal } from '../types';
 import { fetchAllCategoryList, fetchOrderedList } from './api';
+import { DISPLAY_WINDOW_SIZE, StalkerFastCatalog } from './stalkerFastCatalog';
 
 const MAX_AUTO_PAGES = 180;
-const AUTO_PAGE_BATCH = 8;
+const AUTO_PAGE_BATCH = 6;
+const HUGE_CATALOG_THRESHOLD = 2_000;
 
 export interface FetchAllPagesOptions {
   portal: StalkerPortal;
@@ -11,8 +13,15 @@ export interface FetchAllPagesOptions {
   search?: string;
   movieId?: string;
   forceRefresh?: boolean;
+  catalog?: StalkerFastCatalog;
   isCancelled: () => boolean;
-  onProgress: (items: StalkerMediaItem[], totalItems: number, portal: StalkerPortal) => void;
+  onProgress: (info: {
+    addedCount: number;
+    catalogSize: number;
+    totalItems: number;
+    portal: StalkerPortal;
+    isFirstBatch: boolean;
+  }) => void;
 }
 
 export interface FetchAllPagesResult {
@@ -20,12 +29,17 @@ export interface FetchAllPagesResult {
   totalItems: number;
   portal: StalkerPortal;
   complete: boolean;
+  catalog: StalkerFastCatalog;
 }
 
 /**
- * Loads an entire category ultra-fast via `/api/stalker/list-all` (uses Stalker `get_all_channels`
- * for Live TV so 1k–10k+ channels arrive in ONE request, and server-side 10x concurrent paging
- * for Movies). Falls back cleanly to high-concurrency paged loading if unavailable.
+ * High-speed progressive catalog loader modelled after Android ZenTV's StalkerController +
+ * StalkerFastCatalog pipeline:
+ * - Ingests directly into StalkerFastCatalog (no repeated `merged.slice()` GC churn on TV RAM)
+ * - For Live TV plain categories: fires `get_all_channels` bulk path via `/api/stalker/list-all`
+ *   so 1k–10k+ channels arrive in ONE request
+ * - For huge Movies ("All Movies") catalogs: paints Page 1 immediately while parallel batches
+ *   or bulk endpoint hydrate the rest in the background without blocking navigation or focus!
  */
 export async function fetchAllCategoryItems(
   opts: FetchAllPagesOptions
@@ -41,27 +55,27 @@ export async function fetchAllCategoryItems(
     onProgress,
   } = opts;
 
-  const seen = new Set<string>();
-  const merged: StalkerMediaItem[] = [];
+  const isAllCategory = !categoryId || categoryId === '*' || categoryId === '0';
+  const catalog =
+    opts.catalog ||
+    new StalkerFastCatalog({
+      contextKey: `${portal.id}:${mediaType}:${categoryId}`,
+      portalId: portal.id,
+      mediaType,
+      categoryId,
+      isAllCategory,
+    });
+
+  if (forceRefresh) {
+    catalog.clear();
+  }
+
   let latestPortal = portal;
-  let totalItems = 0;
+  let totalItems = catalog.totalReported || 0;
 
-  const addItems = (incoming: StalkerMediaItem[]): number => {
-    let added = 0;
-    for (let i = 0; i < incoming.length; i++) {
-      const it = incoming[i];
-      const key = `${it.id}:${it.cmd}:${it.seriesNumber || 0}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        merged.push(it);
-        added++;
-      }
-    }
-    return added;
-  };
-
-  // Fast-path: single server round-trip (milliseconds when server cached)
-  if (!search) {
+  // Fast-path 1: For plain categories on Live TV (uses single `get_all_channels` request)
+  // OR smaller non-All VOD categories, use `/api/stalker/list-all` directly.
+  if (!search && mediaType === 'itv') {
     try {
       const bulk = await fetchAllCategoryList({
         portal: latestPortal,
@@ -73,23 +87,31 @@ export async function fetchAllCategoryItems(
       if (isCancelled()) return null;
       if (bulk && bulk.result && Array.isArray(bulk.result.items) && bulk.result.items.length > 0) {
         latestPortal = bulk.portal;
-        addItems(bulk.result.items);
-        totalItems = Math.max(bulk.result.totalItems || 0, merged.length);
-        onProgress(merged.slice(), totalItems, latestPortal);
+        const added = catalog.ingestBatch(bulk.result.items);
+        totalItems = Math.max(bulk.result.totalItems || 0, catalog.size);
+        catalog.markCompleted(totalItems, 1);
+        onProgress({
+          addedCount: added.length,
+          catalogSize: catalog.size,
+          totalItems,
+          portal: latestPortal,
+          isFirstBatch: true,
+        });
         return {
-          items: merged,
+          items: catalog.getAllItems(),
           totalItems,
           portal: latestPortal,
           complete: !bulk.result.hasMore,
+          catalog,
         };
       }
     } catch {
-      // Fall back to parallel paged fetching below
       if (isCancelled()) return null;
     }
   }
 
-  // Fallback: page 1 first for instant paint, then 8x parallel batches
+  // Fast-path 2: Paint Page 1 IMMEDIATELY for zero-latency first frame on Movies ("All Movies")
+  // and fallback Live TV portals!
   const first = await fetchOrderedList({
     portal: latestPortal,
     mediaType,
@@ -101,16 +123,77 @@ export async function fetchAllCategoryItems(
   if (isCancelled()) return null;
 
   latestPortal = first.portal;
-  addItems(first.result.items);
-  totalItems = first.result.totalItems || merged.length;
-  onProgress(merged.slice(), totalItems, latestPortal);
+  const firstAdded = catalog.ingestBatch(first.result.items);
+  totalItems = Math.max(first.result.totalItems || 0, catalog.size);
+  catalog.totalReported = totalItems;
+  onProgress({
+    addedCount: firstAdded.length,
+    catalogSize: catalog.size,
+    totalItems,
+    portal: latestPortal,
+    isFirstBatch: true,
+  });
 
+  if (!first.result.hasMore) {
+    catalog.markCompleted(totalItems, 1);
+    return {
+      items: catalog.getAllItems(),
+      totalItems,
+      portal: latestPortal,
+      complete: true,
+      catalog,
+    };
+  }
+
+  // For plain VOD categories, try server-side parallel bulk endpoint next while page 1 is already visible!
+  if (!search && mediaType === 'vod' && totalItems <= HUGE_CATALOG_THRESHOLD * 3) {
+    try {
+      const bulk = await fetchAllCategoryList({
+        portal: latestPortal,
+        mediaType,
+        categoryId,
+        movieId,
+        forceRefresh,
+      });
+      if (isCancelled()) return null;
+      if (bulk && bulk.result && Array.isArray(bulk.result.items) && bulk.result.items.length > 0) {
+        latestPortal = bulk.portal;
+        const added = catalog.ingestBatch(bulk.result.items);
+        totalItems = Math.max(bulk.result.totalItems || 0, catalog.size);
+        catalog.markCompleted(totalItems, Math.max(1, Math.ceil(totalItems / 14)));
+        onProgress({
+          addedCount: added.length,
+          catalogSize: catalog.size,
+          totalItems,
+          portal: latestPortal,
+          isFirstBatch: false,
+        });
+        return {
+          items: catalog.getAllItems(),
+          totalItems,
+          portal: latestPortal,
+          complete: !bulk.result.hasMore,
+          catalog,
+        };
+      }
+    } catch {
+      if (isCancelled()) return null;
+    }
+  }
+
+  // Progressive parallel paging with bounded concurrency & zero slice churn
   let hasMore = Boolean(first.result.hasMore);
   let nextPage = 2;
+  let consecutiveFailedBatches = 0;
+  let lastReportedSize = catalog.size;
+  const maxPages =
+    !search && mediaType === 'vod' && totalItems > HUGE_CATALOG_THRESHOLD
+      ? Math.min(MAX_AUTO_PAGES, 60)
+      : MAX_AUTO_PAGES;
 
-  while (hasMore && nextPage <= MAX_AUTO_PAGES && !isCancelled()) {
+  while (hasMore && nextPage <= maxPages && !isCancelled()) {
     const pages: number[] = [];
-    for (let i = 0; i < AUTO_PAGE_BATCH && nextPage + i <= MAX_AUTO_PAGES; i++) {
+    for (let i = 0; i < AUTO_PAGE_BATCH && nextPage + i <= maxPages; i++) {
       pages.push(nextPage + i);
     }
 
@@ -123,17 +206,21 @@ export async function fetchAllCategoryItems(
           page: p,
           search,
           movieId,
-        })
+        }).catch(() => null)
       )
     );
     if (isCancelled()) return null;
 
     let addedInBatch = 0;
+    let anySucceeded = false;
     let batchHasMore = false;
     for (let i = 0; i < batchResponses.length; i++) {
       const r = batchResponses[i];
+      if (!r) continue;
+      anySucceeded = true;
       latestPortal = r.portal;
-      addedInBatch += addItems(r.result.items);
+      const added = catalog.ingestBatch(r.result.items);
+      addedInBatch += added.length;
       if (r.result.totalItems > totalItems) {
         totalItems = r.result.totalItems;
       }
@@ -141,17 +228,41 @@ export async function fetchAllCategoryItems(
       if (!batchHasMore) break;
     }
 
+    if (!anySucceeded) {
+      consecutiveFailedBatches++;
+      if (consecutiveFailedBatches >= 2) break;
+    } else {
+      consecutiveFailedBatches = 0;
+    }
+
     nextPage += pages.length;
+    catalog.maxPage = Math.max(catalog.maxPage, nextPage - 1);
+    catalog.totalReported = Math.max(totalItems, catalog.size);
     hasMore = batchHasMore && addedInBatch > 0;
-    if (addedInBatch > 0) {
-      onProgress(merged.slice(), Math.max(totalItems, merged.length), latestPortal);
+
+    // Emit progress cleanly on meaningful milestones to avoid thrashing TV UI renders
+    const delta = catalog.size - lastReportedSize;
+    if (addedInBatch > 0 && (delta >= DISPLAY_WINDOW_SIZE || lastReportedSize < DISPLAY_WINDOW_SIZE || !hasMore)) {
+      lastReportedSize = catalog.size;
+      onProgress({
+        addedCount: addedInBatch,
+        catalogSize: catalog.size,
+        totalItems: catalog.totalReported,
+        portal: latestPortal,
+        isFirstBatch: false,
+      });
     }
   }
 
+  if (!hasMore) {
+    catalog.markCompleted(Math.max(totalItems, catalog.size), nextPage - 1);
+  }
+
   return {
-    items: merged,
-    totalItems: Math.max(totalItems, merged.length),
+    items: catalog.getAllItems(),
+    totalItems: Math.max(totalItems, catalog.size),
     portal: latestPortal,
     complete: !hasMore,
+    catalog,
   };
 }

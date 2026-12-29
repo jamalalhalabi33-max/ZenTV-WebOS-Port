@@ -2429,21 +2429,32 @@ function startProxyServer(onReady) {
               }, 15000);
             }
             sessions.set(sid, session);
-            const playPath = best.streamKind === 'hls'
-              ? '/api/stalkerhek/live/' + sid + '/index.m3u8'
-              : best.streamKind === 'file'
-                ? '/api/stalkerhek/live/' + sid + '/stream.mp4'
-                : '/api/stalkerhek/live/' + sid + '/stream.ts';
-            sendJson(res, 200, {
-              sessionId: sid,
-              playUrl: playPath,
-              streamKind: best.streamKind,
-              upstreamUrl: best.url,
-              usedStalkerhek: stalkerhek,
-              usedHlsMode: hlsMode,
-              hlsStrategy: best.strategy,
-              portalToken: finalLinkRes.portal.lastToken,
-            });
+            const sendResolveResp = function (codecInfo) {
+              const useNative = Boolean(codecInfo && codecInfo.preferNativePlayer);
+              const playPath = best.streamKind === 'hls'
+                ? '/api/stalkerhek/live/' + sid + '/index.m3u8'
+                : best.streamKind === 'file'
+                  ? '/api/stalkerhek/live/' + sid + '/stream.mp4'
+                  : '/api/stalkerhek/live/' + sid + '/stream.ts';
+              sendJson(res, 200, {
+                sessionId: sid,
+                playUrl: playPath,
+                streamKind: best.streamKind,
+                upstreamUrl: best.url,
+                usedStalkerhek: stalkerhek,
+                usedHlsMode: hlsMode,
+                hlsStrategy: best.strategy,
+                useNativePlayer: useNative,
+                videoCodec: (codecInfo && codecInfo.videoCodec) || null,
+                audioCodec: (codecInfo && codecInfo.audioCodec) || null,
+                portalToken: finalLinkRes.portal.lastToken,
+              });
+            };
+            if (mediaType === 'itv' && (best.streamKind === 'hls' || best.streamKind === 'mpegts')) {
+              probeLiveCodecsWebOs(session, best).then(sendResolveResp, function () { sendResolveResp(null); });
+            } else {
+              sendResolveResp(null);
+            }
           });
         });
       }).catch(function (e) { sendJson(res, 400, { error: e.message }); });
@@ -3099,20 +3110,18 @@ function startProxyServer(onReady) {
       });
     }
 
-    // --- Matches Tab API & Proxy Routes (fabor-tv.to/fabor5/) ---
+    // --- Matches Tab API (Direct beIN SPORTS 1-9 Opta API + ESPN verification + football-logos.cc crests) ---
     if (pathname === '/api/matches' && req.method === 'GET') {
-      const mode = String((parsed.query && parsed.query.mode) || '');
-      return fetchMatchesBoard()
-        .then(function (data) {
-          if (mode === 'bein_ar') {
-            return annotateBeinMatchesWebOs(data.matches || []).then(function (annotated) {
-              return { matches: annotated, fetchedAt: data.fetchedAt };
-            });
-          }
-          return data;
-        })
+      const refresh = Boolean(parsed.query && (parsed.query.refresh === '1' || parsed.query.refresh === 'true'));
+      return fetchDirectBeinTodayMatchesWebOs(refresh)
         .then(function (data) { sendJson(res, 200, data); })
         .catch(function (e) { sendJson(res, 502, { error: e.message || 'Failed to load matches' }); });
+    }
+
+    if (pathname === '/api/matches/status' && req.method === 'GET') {
+      return fetchLiveMatchStatusesWebOs()
+        .then(function (data) { sendJson(res, 200, data); })
+        .catch(function (e) { sendJson(res, 502, { error: e.message || 'Failed to load match statuses' }); });
     }
 
     if (pathname === '/api/matches/bein-schedule' && req.method === 'GET') {
@@ -3236,8 +3245,14 @@ function startProxyServer(onReady) {
       if (!t) return sendCorsText(res, 400, '');
       const hdrs = {
         'User-Agent': MATCHES_UA,
-        Referer: t.indexOf('siretv.net') !== -1 ? 'https://siretv.net/' : MATCHES_ORIGIN,
       };
+      if (t.indexOf('football-logos.cc') !== -1) {
+        hdrs.Accept = 'image/png,image/webp,image/*,*/*;q=0.8';
+      } else if (t.indexOf('siretv.net') !== -1) {
+        hdrs.Referer = 'https://siretv.net/';
+      } else {
+        hdrs.Referer = MATCHES_ORIGIN;
+      }
       return rawRequest(t, hdrs, 8000, 3).then(function (out) {
         const ct = String(out.res.headers['content-type'] || '');
         if (ct && ct.indexOf('image/') !== 0) {
@@ -3306,6 +3321,10 @@ function startProxyServer(onReady) {
     if (err && err.code === 'EADDRINUSE') {
       flushReady();
     }
+  });
+
+  httpServer.on('connection', function (sock) {
+    try { sock.setNoDelay(true); } catch (_e) {}
   });
 
   httpServer.listen(PROXY_PORT, '127.0.0.1', function () {
@@ -4421,6 +4440,1270 @@ function annotateBeinMatchesWebOs(matches) {
       return Object.assign({}, m, { beinChannelNumber: bestCh, channelLabel: 'beIN SPORTS ' + bestCh });
     });
   });
+}
+
+// ---------------------------------------------------------------------------
+// Direct beIN SPORTS 1-9 Opta API + ESPN Verification + football-logos.cc
+// (Strict Node 8 CommonJS 1:1 port of directBeinMatches.ts & footballLogosCc.ts)
+// ---------------------------------------------------------------------------
+
+const FL_CATALOG_URLS = [
+  'https://raw.githubusercontent.com/julianYaman/football-logos/main/src/catalog.fallback.json',
+  'https://cdn.jsdelivr.net/gh/julianYaman/football-logos@main/src/catalog.fallback.json',
+];
+const FL_ASSET_BASE = 'https://assets.football-logos.cc/logos';
+const FL_SIZE = '512x512';
+const DIRECT_OPTA_CHANNELS_URL = 'https://www.beinsports.com/api/opta/tv-channel?region=en-mena';
+const DIRECT_OPTA_EVENTS_URL = 'https://www.beinsports.com/api/opta/tv-event';
+const DIRECT_ESPN_URL = 'https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard';
+const DIRECT_OPTA_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+const DIRECT_MIN_MATCH_MIN = 90;
+const DIRECT_MAX_MATCH_MIN = 420;
+const DIRECT_EMPTY_TTL_MS = 2 * 60 * 60 * 1000;
+const DIRECT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const DIRECT_KICKOFF_BEFORE_MS = 20 * 60000;
+const DIRECT_KICKOFF_AFTER_MS = 90 * 60000;
+const DIRECT_EARLY_LIVE_MS = 90000;
+const DIRECT_LIVE_WINDOW_MS = 130 * 60000;
+
+const FL_CLUB_DESC_RE = /\b(?:fc|sc|cf|ac|afc|sfc|rsc|fsc|sk|jk|fk|bk|cd|ud|rc|rcd|as|us|ss|ogc|hsc|sv|fsv|tsg|vfb|vfl|rb|bsc|gnk|club|de|del|la|le|les|du|des|da|do|of|the|and|sports?|sporting|sportive|football|futebol|futbol)\b/gi;
+const FL_WOMEN = { women: 1, womens: 1, ladies: 1, feminine: 1, feminin: 1, femenino: 1, frauen: 1, wfc: 1 };
+const FL_YOUTH = { u17: 1, u18: 1, u19: 1, u20: 1, u21: 1, u23: 1, ii: 1, b: 1, youth: 1, reserves: 1, reserve: 1, atletico: 1, castilla: 1, jong: 1 };
+const FL_STRICT_YOUTH = { u17: 1, u18: 1, u19: 1, u20: 1, u21: 1, u23: 1, ii: 1, b: 1, youth: 1, reserves: 1, reserve: 1, castilla: 1, jong: 1 };
+const FL_SLUG_YOUTH = { u17: 1, u18: 1, u19: 1, u20: 1, u21: 1, u23: 1, ii: 1, youth: 1, reserves: 1, reserve: 1 };
+const FL_GENERIC = {
+  al: 1, el: 1, fc: 1, sc: 1, cf: 1, ac: 1, as: 1, us: 1, rc: 1, cd: 1, ud: 1, ss: 1, afc: 1, sfc: 1, pfc: 1,
+  city: 1, united: 1, utd: 1, town: 1, rovers: 1, wanderers: 1, albion: 1, athletic: 1, atletico: 1,
+  real: 1, sporting: 1, olympique: 1, olympic: 1, saint: 1, st: 1, club: 1, deportivo: 1, racing: 1,
+  red: 1, star: 1, black: 1, white: 1, royal: 1, union: 1, dynamo: 1, dinamo: 1, inter: 1, port: 1,
+  west: 1, east: 1, north: 1, south: 1, new: 1, san: 1, santa: 1, de: 1, la: 1, le: 1, les: 1,
+};
+const FL_SPONSORS = [
+  'corendon ', 'ram ', 'bitexen ', 'yukatel ', 'tumosan ', 'tuzla ', 'ikas ',
+  'bellona ', 'atakas ', 'net global ', 'onvo ', 'caykur ', 'ems yapi ',
+  'siltas yapi ', 'mke ', 'gazisehir ', 'arabam com ', 'vavacars ', 'fraport tav ', 'hangikredi ', 'demiroren ',
+];
+const FL_COUNTRY_CODES = {
+  KSA: 'saudi-arabia', SAU: 'saudi-arabia', QAT: 'qatar', UAE: 'uae', ARE: 'uae',
+  EGY: 'egypt', MAR: 'morocco', MOR: 'morocco', TUN: 'tunisia', ALG: 'algeria', DZA: 'algeria',
+  IRQ: 'iraq', JOR: 'jordan', BHR: 'bahrain', OMA: 'oman', OMN: 'oman', KUW: 'kuwait', KWT: 'kuwait',
+  IRN: 'iran', UZB: 'uzbekistan', JPN: 'japan', KOR: 'south-korea', CHN: 'china', THA: 'thailand',
+  MAS: 'malaysia', MYS: 'malaysia', SGP: 'singapore', SIN: 'singapore', HKG: 'hong-kong',
+  IDN: 'indonesia', INA: 'indonesia', VIE: 'vietnam', VNM: 'vietnam', CAM: 'cambodia', KHM: 'cambodia',
+  IND: 'india', AUS: 'australia', TKM: 'turkmenistan', RSA: 'south-africa', ZAF: 'south-africa',
+  TAN: 'tanzania', TZA: 'tanzania', ZAM: 'zambia', ZMB: 'zambia', GUI: 'guinea', GIN: 'guinea',
+  MLI: 'mali', CMR: 'cameroon', MOZ: 'mozambique', ANG: 'angola', AGO: 'angola',
+  RDC: 'dr-congo', COD: 'dr-congo', DRC: 'dr-congo', MRT: 'mauritania', MTN: 'mauritania',
+  TGO: 'togo', TOG: 'togo', LBY: 'libya', SUD: 'sudan', SDN: 'sudan',
+  NGA: 'nigeria', SEN: 'senegal', GHA: 'ghana', CIV: 'ivory-coast',
+  ENG: 'england', GBR: 'england', ESP: 'spain', FRA: 'france', TUR: 'turkey',
+  GER: 'germany', DEU: 'germany', ITA: 'italy', POR: 'portugal', PRT: 'portugal',
+  NED: 'netherlands', NLD: 'netherlands', SCO: 'scotland', BEL: 'belgium',
+  SUI: 'switzerland', AUT: 'austria', BRA: 'brazil', ARG: 'argentina', MEX: 'mexico', USA: 'usa',
+};
+const FL_ASIA = {
+  'saudi-arabia': 1, qatar: 1, uae: 1, iran: 1, iraq: 1, jordan: 1, uzbekistan: 1, japan: 1,
+  'south-korea': 1, china: 1, thailand: 1, malaysia: 1, singapore: 1, 'hong-kong': 1,
+  indonesia: 1, vietnam: 1, cambodia: 1, india: 1, australia: 1, bahrain: 1, oman: 1,
+  kuwait: 1, turkmenistan: 1, syria: 1, lebanon: 1, palestine: 1, yemen: 1,
+};
+const FL_AFRICA = {
+  egypt: 1, morocco: 1, tunisia: 1, algeria: 1, 'south-africa': 1, tanzania: 1, angola: 1,
+  zambia: 1, guinea: 1, mali: 1, mozambique: 1, cameroon: 1, 'dr-congo': 1, mauritania: 1,
+  togo: 1, sudan: 1, libya: 1, nigeria: 1, senegal: 1, ghana: 1, 'ivory-coast': 1, kenya: 1,
+  ethiopia: 1, uganda: 1, zimbabwe: 1, gabon: 1, botswana: 1, namibia: 1, congo: 1, benin: 1,
+};
+const FL_ALIASES = {
+  'brighton hove albion': ['england', 'brighton'],
+  'brighton and hove albion': ['england', 'brighton'],
+  'brighton': ['england', 'brighton'],
+  'ipswich town': ['england', 'ipswich'],
+  'newcastle united': ['england', 'newcastle'],
+  'tottenham hotspur': ['england', 'tottenham'],
+  'spurs': ['england', 'tottenham'],
+  'west ham united': ['england', 'west-ham'],
+  'wolverhampton wanderers': ['england', 'wolves'],
+  'wolves': ['england', 'wolves'],
+  'man city': ['england', 'manchester-city'],
+  'man utd': ['england', 'manchester-united'],
+  'man united': ['england', 'manchester-united'],
+  'nottm forest': ['england', 'nottingham-forest'],
+  'wrexham': ['england', 'wrexham'],
+  'wrexham afc': ['england', 'wrexham'],
+  'accrington stanley': ['england', 'accrington'],
+  'shrewsbury town': ['england', 'shrewsbury'],
+  'birmingham city': ['england', 'birmingham'],
+  'bolton wanderers': ['england', 'bolton'],
+  'psg': ['france', 'paris-saint-germain'],
+  'paris sg': ['france', 'paris-saint-germain'],
+  'paris saint germain': ['france', 'paris-saint-germain'],
+  'le havre': ['france', 'le-havre-ac'],
+  'havre ac': ['france', 'le-havre-ac'],
+  'havre': ['france', 'le-havre-ac'],
+  'rc lens': ['france', 'rc-lens'],
+  'lens': ['france', 'rc-lens'],
+  'as monaco': ['france', 'as-monaco'],
+  'monaco': ['france', 'as-monaco'],
+  'olympique marseille': ['france', 'marseille'],
+  'olympique de marseille': ['france', 'marseille'],
+  'olympique lyonnais': ['france', 'lyon'],
+  'lyon': ['france', 'lyon'],
+  'rc strasbourg': ['france', 'rc-strasbourg-alsace'],
+  'rc strasbourg alsace': ['france', 'rc-strasbourg-alsace'],
+  'strasbourg': ['france', 'rc-strasbourg-alsace'],
+  'fc metz': ['france', 'fc-metz'],
+  'metz': ['france', 'fc-metz'],
+  'stade de reims': ['france', 'stade-de-reims'],
+  'reims': ['france', 'stade-de-reims'],
+  'stade lavallois': ['france', 'stade-lavallois'],
+  'laval': ['france', 'stade-lavallois'],
+  'rodez af': ['france', 'rodez-af'],
+  'rodez': ['france', 'rodez-af'],
+  'nancy': ['france', 'nancy'],
+  'as nancy': ['france', 'nancy'],
+  'red star': ['france', 'red-star-fc'],
+  'red star fc': ['france', 'red-star-fc'],
+  'st etienne': ['france', 'as-saint-etienne'],
+  'saint etienne': ['france', 'as-saint-etienne'],
+  'as saint etienne': ['france', 'as-saint-etienne'],
+  'la st pierre de milizac': ['france', 'saint-pierre-milizac-pays-iroise'],
+  'st pierre de milizac': ['france', 'saint-pierre-milizac-pays-iroise'],
+  'saint pierre milizac': ['france', 'saint-pierre-milizac-pays-iroise'],
+  'le mans': ['france', 'le-mans'],
+  'alaves': ['spain', 'deportivo'],
+  'deportivo alaves': ['spain', 'deportivo'],
+  'athletic bilbao': ['spain', 'athletic-club'],
+  'athletic club': ['spain', 'athletic-club'],
+  'celta de vigo': ['spain', 'celta'],
+  'celta vigo': ['spain', 'celta'],
+  'deportivo de a coruna': ['spain', 'deportivo-la-coruna'],
+  'deportivo la coruna': ['spain', 'deportivo-la-coruna'],
+  'racing de santander': ['spain', 'racing'],
+  'racing santander': ['spain', 'racing'],
+  'atletico de madrid': ['spain', 'atletico-madrid'],
+  'atletico madrid': ['spain', 'atletico-madrid'],
+  'corendon alanyaspor': ['turkey', 'alanyaspor'],
+  'caykur rizespor': ['turkey', 'rizespor'],
+  'al ahli saudi': ['saudi-arabia', 'al-ahli'],
+  'al ahli saudi fc': ['saudi-arabia', 'al-ahli'],
+  'al nassr club': ['saudi-arabia', 'al-nassr'],
+  'al hilal sfc': ['saudi-arabia', 'al-hilal'],
+  'al ittihad club': ['saudi-arabia', 'al-ittihad'],
+  'al qadsiah club': ['saudi-arabia', 'al-qadsiah'],
+  'al taawoun fc': ['saudi-arabia', 'al-taawoun'],
+  'al ahli tripoli': ['libya', 'al-ahli-tripoli'],
+  'al gharafa': ['qatar', 'al-gharafa'],
+  'al sadd': ['qatar', 'al-sadd'],
+  'al rayyan': ['qatar', 'al-rayyan'],
+  'al duhail': ['qatar', 'al-duhail'],
+  'al arabi': ['qatar', 'al-arabi'],
+  'al shamal': ['qatar', 'al-shamal'],
+  'shabab al ahli': ['uae', 'shabab-al-ahli'],
+  'shabab al ahli dubai': ['uae', 'shabab-al-ahli'],
+  'al wasl': ['uae', 'al-wasl'],
+  'al ain': ['uae', 'al-ain'],
+  'al jazira': ['uae', 'al-jazira'],
+  'al hussein': ['jordan', 'al-hussein-irbid'],
+  'al hussein irbid': ['jordan', 'al-hussein-irbid'],
+  'esperance': ['tunisia', 'esperance'],
+  'esperance sportive de tunis': ['tunisia', 'esperance'],
+  'est': ['tunisia', 'esperance'],
+  'rs berkane': ['morocco', 'rs-berkane'],
+  'rsb': ['morocco', 'rs-berkane'],
+  'raja casablanca': ['morocco', 'raja-casablanca'],
+  'wydad casablanca': ['morocco', 'wydad'],
+  'far rabat': ['morocco', 'as-far'],
+  'as far': ['morocco', 'as-far'],
+  'cr belouizdad': ['algeria', 'cr-belouizdad'],
+  'belouizdad': ['algeria', 'cr-belouizdad'],
+  'mc alger': ['algeria', 'mc-alger'],
+  'usm alger': ['algeria', 'usm-alger'],
+  'usma': ['algeria', 'usm-alger'],
+  'orlando pirates': ['south-africa', 'orlando-pirates'],
+  'opfc': ['south-africa', 'orlando-pirates'],
+  'mamelodi sundowns': ['south-africa', 'mamelodi-sundowns'],
+  'durban city': ['south-africa', 'durban-city'],
+  'durban city fc': ['south-africa', 'durban-city'],
+  'atletico petroleos': ['angola', 'petro-de-luanda'],
+  'petro de luanda': ['angola', 'petro-de-luanda'],
+  'petro luanda': ['angola', 'petro-de-luanda'],
+  'apl': ['angola', 'petro-de-luanda'],
+  'cd 1 agosto': ['angola', 'primeiro-de-agosto'],
+  'cd primeiro de agosto': ['angola', 'primeiro-de-agosto'],
+  'primeiro de agosto': ['angola', 'primeiro-de-agosto'],
+  'young africans': ['tanzania', 'young-africans'],
+  'yanga': ['tanzania', 'young-africans'],
+  'simba': ['tanzania', 'simba-sc'],
+  'simba sc': ['tanzania', 'simba-sc'],
+  'azam': ['tanzania', 'azam-fc'],
+  'singida black stars': ['tanzania', 'singida-black-stars'],
+  'horoya': ['guinea', 'horoya-ac'],
+  'horoya ac': ['guinea', 'horoya-ac'],
+  'as real de bamako': ['mali', 'real-bamako'],
+  'real de bamako': ['mali', 'real-bamako'],
+  'black bulls': ['mozambique', 'black-bulls'],
+  'nouadhibou': ['mauritania', 'fc-nouadhibou'],
+  'fc nouadhibou': ['mauritania', 'fc-nouadhibou'],
+  'asko de kara': ['togo', 'asko-kara'],
+  'asko kara': ['togo', 'asko-kara'],
+  'pyramids': ['egypt', 'pyramids'],
+  'zamalek': ['egypt', 'zamalek'],
+  'club africain': ['tunisia', 'club-africain'],
+  'cs sfaxien': ['tunisia', 'cs-sfaxien'],
+  'beijing': ['china', 'beijing-guoan'],
+  'beijing fc': ['china', 'beijing-guoan'],
+  'beijing guoan': ['china', 'beijing-guoan'],
+  'shanghai port': ['china', 'shanghai-port'],
+  'shanghai shenhua': ['china', 'shanghai-shenhua'],
+  'neftchi': ['uzbekistan', 'neftchi-fergana'],
+  'pfc neftchi': ['uzbekistan', 'neftchi-fergana'],
+  'nasaf': ['uzbekistan', 'nasaf'],
+  'pfc nasaf': ['uzbekistan', 'nasaf'],
+  'pakhtakor': ['uzbekistan', 'pakhtakor'],
+  'seoul': ['south-korea', 'fc-seoul'],
+  'fc seoul': ['south-korea', 'fc-seoul'],
+  'jeonbuk hyundai motors': ['south-korea', 'jeonbuk'],
+  'jeonbuk hyundai motors fc': ['south-korea', 'jeonbuk'],
+  'fc pohang steelers': ['south-korea', 'pohang-steelers'],
+  'daejeon hana citizen': ['south-korea', 'daejeon-hana-citizen'],
+  'gangwon': ['south-korea', 'gangwon-fc'],
+  'fc machida zelvia': ['japan', 'machida-zelvia'],
+  'kyoto sanga': ['japan', 'kyoto-sanga'],
+  'kyoto sanga f c': ['japan', 'kyoto-sanga'],
+  'kashima antlers': ['japan', 'kashima-antlers'],
+  'kashiwa reysol': ['japan', 'kashiwa-reysol'],
+  'vissel kobe': ['japan', 'vissel-kobe'],
+  'gamba osaka': ['japan', 'gamba-osaka'],
+  'the cong viettel': ['vietnam', 'viettel'],
+  'the cong viettel fc': ['vietnam', 'viettel'],
+  'viettel': ['vietnam', 'viettel'],
+  'east bengal': ['india', 'east-bengal-fc'],
+  'east bengal fc': ['india', 'east-bengal-fc'],
+  'johor darul tazim': ['malaysia', 'johor-darul-tazim'],
+  'johor darul tazim fc': ['malaysia', 'johor-darul-tazim'],
+  'kuching city': ['malaysia', 'kuching-city-fc'],
+  'lion city sailors': ['singapore', 'lion-city-sailors'],
+  'tampines rovers': ['singapore', 'tampines-rovers'],
+  'kitchee': ['hong-kong', 'kitchee'],
+  'tai po': ['hong-kong', 'tai-po'],
+  'bg pathum united': ['thailand', 'bg-pathum-united'],
+  'buriram united': ['thailand', 'buriram-united'],
+  'port': ['thailand', 'port-fc'],
+  'persib bandung': ['indonesia', 'persib-bandung'],
+  'phnom penh crown': ['cambodia', 'phnom-penh-crown'],
+  'adelaide united': ['australia', 'adelaide-united'],
+  'melbourne victory': ['australia', 'melbourne-victory'],
+  'newcastle jets': ['australia', 'newcastle-jets'],
+  'gol gohar': ['iran', 'gol-gohar'],
+  'esteghlal': ['iran', 'esteghlal'],
+  'tractor': ['iran', 'tractor'],
+};
+const FL_SCOPED_ALIASES = {
+  'saudi-arabia|al ahli': 'al-ahli', 'saudi-arabia|al hilal': 'al-hilal',
+  'saudi-arabia|al ittihad': 'al-ittihad', 'saudi-arabia|al nassr': 'al-nassr',
+  'saudi-arabia|al qadsiah': 'al-qadsiah', 'saudi-arabia|al taawoun': 'al-taawoun',
+  'qatar|al ahli': 'al-ahli', 'qatar|al arabi': 'al-arabi', 'qatar|al sadd': 'al-sadd',
+  'qatar|al gharafa': 'al-gharafa', 'qatar|al rayyan': 'al-rayyan', 'qatar|al shamal': 'al-shamal',
+  'egypt|al ahly': 'al-ahly', 'egypt|zamalek': 'zamalek', 'egypt|pyramids': 'pyramids',
+  'uae|al wahda': 'al-wahda', 'uae|al wasl': 'al-wasl', 'uae|al ain': 'al-ain', 'uae|al jazira': 'al-jazira',
+  'jordan|al faisaly': 'al-faisaly', 'jordan|al hussein': 'al-hussein-irbid',
+  'england|liverpool': 'liverpool', 'england|everton': 'everton',
+};
+const FL_CONFLICTS = [
+  ['city', 'united'], ['madrid', 'sociedad'], ['inter', 'milan'], ['shabab', 'al ahli'],
+  ['sporting', 'benfica'], ['guoan', 'renhe'], ['shenhua', 'port'], ['victory', 'city'],
+  ['wednesday', 'united'], ['forest', 'county'], ['palace', 'rangers'], ['hotspur', 'rovers'], ['albion', 'villa'],
+];
+const DIRECT_NON_FOOTBALL = [
+  'studio', 'highlights', 'highlight', 'magazine', 'preview', 'review', 'replay', 'rerun',
+  'documentary', 'special', 'press conference', 'news', 'top 10', 'goals of', 'show',
+  'tennis', 'wta', 'atp', 'open 202', 'basketball', 'nba', 'euroleague', 'formula 1', 'f1',
+  'nfl', 'american football', 'rugby', 'handball', 'volleyball', 'snooker', 'golf', 'pga',
+  'cycling', 'motogp', 'darts', 'swimming', 'boxing', 'ufc', 'mma', 'cricket', 'nhl',
+  'hockey', 'baseball', 'mlb', 'squash', 'badminton', 'table tennis',
+  'practice 1', 'practice 2', 'practice 3', 'qualifying',
+  'sabalenka', 'alcaraz', 'djokovic', 'rybakina', 'zverev', 'shelton', 'sinner', 'swiatek',
+];
+
+const flCache = { index: null, expMs: 0, inflight: null };
+const directBeinState = { channelIds: new Map(), matches: [], fetchedAt: 0, expMs: 0, inflight: null };
+
+function flComputeNext02AmMs(nowMs) {
+  const d = new Date(nowMs);
+  d.setHours(2, 0, 0, 0);
+  if (d.getTime() <= nowMs) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+
+function flUnescape(input) {
+  if (!input || input.indexOf('&') === -1) return input || '';
+  return String(input)
+    .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/&#39;/g, "'").replace(/&#039;/g, "'").replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ')
+    .replace(/&#(x?[0-9a-fA-F]+);/g, function (full, raw) {
+      const code = (raw[0] === 'x' || raw[0] === 'X') ? parseInt(raw.slice(1), 16) : parseInt(raw, 10);
+      if (code >= 32 && code <= 0xffff) return String.fromCharCode(code);
+      return full;
+    });
+}
+
+function flNorm(input) {
+  if (!input) return '';
+  let s = flUnescape(input);
+  if (typeof s.normalize === 'function') s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return s.toLowerCase()
+    .replace(/\u0131/g, 'i').replace(/\u00df/g, 'ss').replace(/\u00e6/g, 'ae')
+    .replace(/\u0153/g, 'oe').replace(/\u00f8/g, 'o').replace(/\u0142/g, 'l').replace(/\u0111/g, 'd')
+    .replace(/&/g, ' and ').replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function flStripDesc(norm) {
+  return norm ? norm.replace(FL_CLUB_DESC_RE, ' ').replace(/\s+/g, ' ').trim() : '';
+}
+
+function flStripSponsor(norm) {
+  for (let i = 0; i < FL_SPONSORS.length; i++) {
+    const p = FL_SPONSORS[i];
+    if (norm.indexOf(p) === 0) {
+      const st = norm.slice(p.length).trim();
+      if (st.length >= 4) return st;
+    }
+  }
+  return norm;
+}
+
+function flPushArr(map, key, val) {
+  const arr = map.get(key);
+  if (arr) arr.push(val);
+  else map.set(key, [val]);
+}
+
+function flJaroWinkler(s1, s2) {
+  const l1 = s1.length;
+  const l2 = s2.length;
+  if (l1 === 0 && l2 === 0) return 1;
+  if (l1 === 0 || l2 === 0) return 0;
+  const matchDist = Math.max(0, Math.floor(Math.max(l1, l2) / 2) - 1);
+  const m1 = new Uint8Array(l1);
+  const m2 = new Uint8Array(l2);
+  let matches = 0;
+  for (let i = 0; i < l1; i++) {
+    const start = Math.max(0, i - matchDist);
+    const end = Math.min(i + matchDist + 1, l2);
+    for (let j = start; j < end; j++) {
+      if (m2[j] || s1[i] !== s2[j]) continue;
+      m1[i] = 1; m2[j] = 1; matches++; break;
+    }
+  }
+  if (!matches) return 0;
+  let t = 0;
+  let k = 0;
+  for (let i = 0; i < l1; i++) {
+    if (!m1[i]) continue;
+    while (!m2[k]) k++;
+    if (s1[i] !== s2[k]) t++;
+    k++;
+  }
+  const jaro = (matches / l1 + matches / l2 + (matches - t / 2) / matches) / 3;
+  let pref = 0;
+  const maxP = Math.min(4, Math.min(l1, l2));
+  while (pref < maxP && s1[pref] === s2[pref]) pref++;
+  return jaro + pref * 0.1 * (1 - jaro);
+}
+
+function flHasConflict(a, b) {
+  const at = {};
+  const bt = {};
+  const aArr = a.split(' ');
+  const bArr = b.split(' ');
+  for (let i = 0; i < aArr.length; i++) at[aArr[i]] = 1;
+  for (let i = 0; i < bArr.length; i++) bt[bArr[i]] = 1;
+  for (let i = 0; i < FL_CONFLICTS.length; i++) {
+    const x = FL_CONFLICTS[i][0];
+    const y = FL_CONFLICTS[i][1];
+    if ((at[x] && bt[y]) || (at[y] && bt[x])) return true;
+  }
+  const dirs = ['north', 'south', 'east', 'west'];
+  const da = dirs.filter(function (d) { return at[d]; });
+  const db = dirs.filter(function (d) { return bt[d]; });
+  if (da.length > 0 && db.length > 0 && da.join('|') !== db.join('|')) return true;
+  return false;
+}
+
+function flLoadCatalog(jsonText) {
+  const root = JSON.parse(jsonText);
+  const assetBase = String((root && root.assetBase) || FL_ASSET_BASE).replace(/\/+$/, '') || FL_ASSET_BASE;
+  const countries = (root && root.countries) || {};
+  const byCS = new Map();
+  const byNorm = new Map();
+  const byClean = new Map();
+  const bySlug = new Map();
+  const byCountry = new Map();
+  const byTok = new Map();
+  let total = 0;
+  const cKeys = Object.keys(countries);
+  for (let ci = 0; ci < cKeys.length; ci++) {
+    const cSlug = cKeys[ci];
+    const cObj = countries[cSlug];
+    if (!cObj || !cObj.clubs) continue;
+    const cList = [];
+    byCountry.set(cSlug, cList);
+    const clKeys = Object.keys(cObj.clubs);
+    for (let ki = 0; ki < clKeys.length; ki++) {
+      const slug = clKeys[ki];
+      const cl = cObj.clubs[slug];
+      if (!cl || !cl.hash) continue;
+      const hash = String(cl.hash).trim();
+      const rawName = flUnescape(String(cl.name || slug.replace(/-/g, ' ')));
+      const normName = flNorm(rawName);
+      const cleanName = flStripDesc(normName);
+      const normSlug = flNorm(slug.replace(/-/g, ' '));
+      const nt = normName ? normName.split(' ').filter(Boolean) : [];
+      const st = normSlug ? normSlug.split(' ').filter(Boolean) : [];
+      const isWomen = nt.some(function (t) { return FL_WOMEN[t]; }) || st.some(function (t) { return FL_WOMEN[t]; });
+      let isYouth = false;
+      if (normName === 'atletico madrid' || normName.indexOf('atletico ') === 0) {
+        isYouth = nt.some(function (t) { return FL_STRICT_YOUTH[t]; });
+      } else {
+        isYouth = nt.some(function (t) { return FL_YOUTH[t]; }) || st.some(function (t) { return FL_SLUG_YOUTH[t]; });
+      }
+      const seen = {};
+      const toks = [];
+      if (cleanName) {
+        const parts = cleanName.split(' ');
+        for (let pi = 0; pi < parts.length; pi++) {
+          const tk = parts[pi];
+          if (tk.length >= 2 && !FL_GENERIC[tk] && !seen[tk]) { seen[tk] = 1; toks.push(tk); }
+        }
+      }
+      const entry = {
+        countrySlug: cSlug, slug: slug, hash: hash, normName: normName, cleanName: cleanName,
+        normSlug: normSlug, isWomen: isWomen, isYouth: isYouth, tokens: toks,
+      };
+      byCS.set(cSlug + '|' + slug, entry);
+      cList.push(entry);
+      if (normName) flPushArr(byNorm, normName, entry);
+      if (cleanName) flPushArr(byClean, cleanName, entry);
+      if (normSlug) flPushArr(bySlug, normSlug, entry);
+      for (let ti = 0; ti < toks.length; ti++) flPushArr(byTok, toks[ti], entry);
+      total++;
+    }
+  }
+  return { assetBase: assetBase, total: total, byCS: byCS, byNorm: byNorm, byClean: byClean, bySlug: bySlug, byCountry: byCountry, byTok: byTok };
+}
+
+function flInferCompCountry(comp) {
+  if (!comp) return null;
+  const l = comp.toLowerCase();
+  if (l.indexOf('english premier') !== -1 || l.indexOf('efl') !== -1 || l.indexOf('skybet') !== -1 || l.indexOf('fa cup') !== -1 || l.indexOf('carabao') !== -1 || l.indexOf('championship') !== -1) return 'england';
+  if (l.indexOf('spanish laliga') !== -1 || l.indexOf('la liga') !== -1 || l.indexOf('laliga') !== -1 || l.indexOf('copa del rey') !== -1 || l.indexOf('segunda') !== -1) return 'spain';
+  if (l.indexOf('french ligue') !== -1 || l.indexOf('ligue 1') !== -1 || l.indexOf('ligue 2') !== -1 || l.indexOf('french cup') !== -1 || l.indexOf('coupe de france') !== -1) return 'france';
+  if (l.indexOf('turkish super') !== -1 || l.indexOf('super lig') !== -1) return 'turkey';
+  if (l.indexOf('serie a') !== -1 || l.indexOf('coppa italia') !== -1) return 'italy';
+  if (l.indexOf('bundesliga') !== -1 || l.indexOf('dfb') !== -1) return 'germany';
+  if (l.indexOf('saudi pro') !== -1) return 'saudi-arabia';
+  if (l.indexOf('egyptian premier') !== -1) return 'egypt';
+  if (l.indexOf('qatar stars') !== -1) return 'qatar';
+  if (l.indexOf('uae pro') !== -1) return 'uae';
+  if (l.indexOf('botola') !== -1) return 'morocco';
+  if (l.indexOf('scottish') !== -1) return 'scotland';
+  if (l.indexOf('eredivisie') !== -1) return 'netherlands';
+  if (l.indexOf('primeira liga') !== -1 || l.indexOf('liga portugal') !== -1) return 'portugal';
+  return null;
+}
+
+function flInferRegion(comp) {
+  if (!comp) return null;
+  const l = comp.toLowerCase();
+  if (l.indexOf('afc champions') !== -1 || l.indexOf('afc cup') !== -1) return FL_ASIA;
+  if (l.indexOf('caf champions') !== -1 || l.indexOf('caf confederation') !== -1) return FL_AFRICA;
+  return null;
+}
+
+function flPickFuzzy(eligible, cleanRaw, qToks) {
+  if (!eligible.length || cleanRaw.length < 3) return null;
+  if (qToks.length > 0) {
+    const full = eligible.filter(function (e) {
+      return e.tokens.length > 0 &&
+        qToks.every(function (q) { return e.tokens.indexOf(q) !== -1; }) &&
+        e.tokens.every(function (et) { return qToks.indexOf(et) !== -1; });
+    });
+    if (full.length === 1) return full[0];
+    const sub = eligible.filter(function (e) {
+      return e.tokens.length > 0 && qToks.every(function (q) { return e.tokens.indexOf(q) !== -1; });
+    });
+    if (sub.length === 1 && !flHasConflict(cleanRaw, sub[0].cleanName)) return sub[0];
+  }
+  let best = null;
+  let bestSc = 0;
+  let secondSc = 0;
+  const cQ = cleanRaw.replace(/ /g, '');
+  for (let i = 0; i < eligible.length; i++) {
+    const e = eligible[i];
+    if (e.cleanName.length < 4) continue;
+    const cE = e.cleanName.replace(/ /g, '');
+    if (Math.abs(cQ.length - cE.length) > 4 || cQ[0] !== cE[0]) continue;
+    const sim = flJaroWinkler(cQ, cE);
+    if (sim > bestSc) { secondSc = bestSc; bestSc = sim; best = e; }
+    else if (sim > secondSc) secondSc = sim;
+  }
+  if (best && bestSc >= 0.91 && bestSc - secondSc >= 0.04 && !flHasConflict(cleanRaw, best.cleanName)) return best;
+  return null;
+}
+
+function flPickFromList(cands, normRaw, normUnspon, cleanRaw, wWomen, wYouth, allowFuzzy) {
+  const elig = cands.filter(function (it) { return (!it.isWomen || wWomen) && (!it.isYouth || wYouth); });
+  if (!elig.length) return null;
+  const exact = elig.filter(function (it) {
+    return it.normName === normRaw || it.normName === normUnspon || it.normSlug === normRaw || it.normSlug === normUnspon;
+  })[0];
+  if (exact) return exact;
+  if (cleanRaw) {
+    const ch = elig.filter(function (it) { return it.cleanName === cleanRaw; });
+    if (ch.length === 1) return ch[0];
+    if (ch.length > 1) {
+      let best = ch[0];
+      let bd = Math.abs(best.normName.length - normRaw.length);
+      for (let i = 1; i < ch.length; i++) {
+        const d = Math.abs(ch[i].normName.length - normRaw.length);
+        if (d < bd) { best = ch[i]; bd = d; }
+      }
+      return best;
+    }
+  }
+  if (!allowFuzzy) return null;
+  const qt = cleanRaw.split(' ').filter(function (t) { return t.length >= 2 && !FL_GENERIC[t]; });
+  return flPickFuzzy(elig, cleanRaw, qt);
+}
+
+function flResolveUrl(idx, rawTeam, compHint) {
+  if (!idx || !rawTeam || !String(rawTeam).trim()) return '';
+  const raw = flUnescape(rawTeam).trim();
+  let expCountry = null;
+  const pRe = /\(([^)]*)\)/g;
+  let pm;
+  while ((pm = pRe.exec(raw)) !== null) {
+    const code = pm[1].trim().toUpperCase();
+    if (FL_COUNTRY_CODES[code]) { expCountry = FL_COUNTRY_CODES[code]; break; }
+  }
+  const compCountry = flInferCompCountry(compHint || '');
+  const compRegion = flInferRegion(compHint || '');
+  let cleanStr = raw.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+  const jd = cleanStr.indexOf(' -');
+  if (jd >= 3) {
+    const tl = cleanStr.slice(jd + 2).toLowerCase();
+    if (tl.indexOf('ligue') !== -1 || tl.indexOf('league') !== -1 || tl.indexOf('laliga') !== -1 || tl.indexOf('cup') !== -1 || tl.indexOf('efl') !== -1) {
+      cleanStr = cleanStr.slice(0, jd).trim();
+    }
+  }
+  const normRaw = flNorm(cleanStr);
+  if (!normRaw) return '';
+  const normUnspon = flStripSponsor(normRaw);
+  const cleanRaw = flStripDesc(normUnspon);
+  const rToks = normRaw.split(' ').filter(Boolean);
+  const wWomen = rToks.some(function (t) { return FL_WOMEN[t]; });
+  const wYouth = rToks.some(function (t) { return FL_STRICT_YOUTH[t]; });
+  const targetCountry = expCountry || compCountry;
+  const makeUrl = function (e) { return idx.assetBase + '/' + e.countrySlug + '/' + FL_SIZE + '/' + e.slug + '.' + e.hash + '.png'; };
+
+  if (compRegion === FL_AFRICA && !expCountry && (cleanRaw === 'al hilal' || normRaw.indexOf('al hilal') === 0)) {
+    const sud = idx.byCS.get('sudan|al-hilal') || idx.byCS.get('sudan|al-hilal-omdurman');
+    return sud ? makeUrl(sud) : '';
+  }
+
+  const keys = [normRaw];
+  if (keys.indexOf(normUnspon) === -1) keys.push(normUnspon);
+  if (cleanRaw && keys.indexOf(cleanRaw) === -1) keys.push(cleanRaw);
+  for (let i = 0; i < keys.length; i++) {
+    const target = FL_ALIASES[keys[i]];
+    if (!target) continue;
+    const ac = target[0];
+    const as = target[1];
+    if (expCountry && expCountry !== ac) continue;
+    if (compCountry && compCountry !== ac) continue;
+    if (compRegion && !compRegion[ac]) continue;
+    const hit = idx.byCS.get(ac + '|' + as);
+    if (hit) return makeUrl(hit);
+  }
+  const sc = expCountry || compCountry;
+  if (sc) {
+    for (let i = 0; i < keys.length; i++) {
+      const sl = FL_SCOPED_ALIASES[sc + '|' + keys[i]];
+      if (!sl) continue;
+      const hit = idx.byCS.get(sc + '|' + sl);
+      if (hit) return makeUrl(hit);
+    }
+  }
+  if (targetCountry) {
+    const list = idx.byCountry.get(targetCountry) || [];
+    const hit = flPickFromList(list, normRaw, normUnspon, cleanRaw, wWomen, wYouth, true);
+    if (hit) return makeUrl(hit);
+    if (expCountry) return '';
+  }
+
+  const pool = [];
+  const seen = {};
+  const addAll = function (arr) {
+    if (!arr) return;
+    for (let i = 0; i < arr.length; i++) {
+      const it = arr[i];
+      const k = it.countrySlug + '|' + it.slug;
+      if (!seen[k]) { seen[k] = 1; pool.push(it); }
+    }
+  };
+  addAll(idx.byNorm.get(normRaw));
+  if (normUnspon !== normRaw) addAll(idx.byNorm.get(normUnspon));
+  addAll(idx.bySlug.get(normRaw));
+  if (normUnspon !== normRaw) addAll(idx.bySlug.get(normUnspon));
+  if (cleanRaw) addAll(idx.byClean.get(cleanRaw));
+  const elig = pool.filter(function (it) { return (!it.isWomen || wWomen) && (!it.isYouth || wYouth); });
+  if (elig.length > 0) {
+    let strict = elig.filter(function (it) {
+      return it.normName === normRaw || it.normName === normUnspon || it.normSlug === normRaw || it.normSlug === normUnspon;
+    });
+    if (!strict.length) strict = elig;
+    const regF = compRegion ? strict.filter(function (it) { return compRegion[it.countrySlug]; }) : strict;
+    if (regF.length > 0) return makeUrl(regF[0]);
+    if (!compRegion && strict.length === 1) return makeUrl(strict[0]);
+  }
+  return '';
+}
+
+function directFetchText(url, timeoutMs) {
+  return rawRequest(url, {
+    'User-Agent': DIRECT_OPTA_UA,
+    Accept: 'application/json, application/xml, text/xml, */*',
+    'Cache-Control': 'no-cache',
+  }, timeoutMs || 12000, 4).then(function (out) {
+    const code = out.res.statusCode || 0;
+    if (code < 200 || code >= 300) { out.res.resume(); return null; }
+    return new Promise(function (resolve) {
+      const chunks = [];
+      out.res.on('data', function (c) { chunks.push(c); });
+      out.res.on('end', function () {
+        decompressBody(Buffer.concat(chunks), out.res.headers['content-encoding']).then(function (buf) {
+          resolve(buf.toString('utf8'));
+        });
+      });
+      out.res.on('error', function () { resolve(null); });
+    });
+  }).catch(function () { return null; });
+}
+
+function ensureFlCatalogWebOs(nowMs) {
+  if (flCache.index && nowMs < flCache.expMs) return Promise.resolve(flCache.index);
+  if (!flCache.inflight) {
+    let chain = Promise.resolve(null);
+    FL_CATALOG_URLS.forEach(function (u) {
+      chain = chain.then(function (prev) {
+        if (prev) return prev;
+        return directFetchText(u, 14000).then(function (txt) {
+          if (!txt) return null;
+          try {
+            const parsed = flLoadCatalog(txt);
+            if (parsed.total > 100) {
+              flCache.index = parsed;
+              flCache.expMs = flComputeNext02AmMs(Date.now());
+              return parsed;
+            }
+          } catch (_e) {}
+          return null;
+        });
+      });
+    });
+    flCache.inflight = chain.then(function (res) {
+      flCache.inflight = null;
+      return res || flCache.index;
+    }, function () {
+      flCache.inflight = null;
+      return flCache.index;
+    });
+  }
+  return flCache.inflight;
+}
+
+function directIsNonFootball(title, category, desc) {
+  const comb = (String(title || '') + ' ' + String(category || '') + ' ' + String(desc || '')).toLowerCase();
+  for (let i = 0; i < DIRECT_NON_FOOTBALL.length; i++) {
+    if (comb.indexOf(DIRECT_NON_FOOTBALL[i]) !== -1) return true;
+  }
+  return false;
+}
+
+function directIsLeagueSeg(seg) {
+  const l = seg.toLowerCase();
+  return l.indexOf('league') !== -1 || l.indexOf('laliga') !== -1 || l.indexOf('cup') !== -1 ||
+    l.indexOf('championship') !== -1 || l.indexOf('efl') !== -1 || l.indexOf('bundesliga') !== -1 ||
+    l.indexOf('serie') !== -1 || l.indexOf('ligue') !== -1 || l.indexOf('final') !== -1 ||
+    l.indexOf('week') !== -1 || l.indexOf('md') !== -1 || l.indexOf('super') !== -1 ||
+    l.indexOf('202') !== -1 || l.indexOf('fifa') !== -1 || l.indexOf('uefa') !== -1 ||
+    l.indexOf('caf') !== -1 || l.indexOf('afc') !== -1;
+}
+
+function directTrimJammed(chunk) {
+  const m = /\s+-(?=[A-Za-z])/.exec(chunk);
+  if (!m) return chunk.trim();
+  const tail = chunk.slice(m.index + m[0].length).toLowerCase();
+  if (tail.indexOf('ligue') !== -1 || tail.indexOf('league') !== -1 || tail.indexOf('cup') !== -1 || tail.indexOf('laliga') !== -1 || tail.indexOf('championship') !== -1 || tail.indexOf('efl') !== -1) {
+    return chunk.slice(0, m.index).trim();
+  }
+  return chunk.trim();
+}
+
+function directExtractTeamsAndLeague(title) {
+  let cleaned = String(title || '').trim().replace(/^(?:بث مباشر|مباشر|مباراة|match|live)\s*[:\-–—|]*\s*/i, '');
+  const pref = /^[^:|\-–—]{2,48}[:|]\s*(.+)$/.exec(cleaned);
+  const pats = [/\s+(?:ضد|أمام|امام|في مواجهة|x|vs\.?|v\.?)\s+/i, /\s*×\s*/];
+  if (pref && pats.some(function (re) { return re.test(pref[1]); })) cleaned = pref[1].trim();
+  for (let pi = 0; pi < pats.length; pi++) {
+    const m = pats[pi].exec(cleaned);
+    if (!m) continue;
+    const leftRaw = cleaned.slice(0, m.index).split('|')[0].trim();
+    const lSegs = leftRaw.split(/\s+(?:[-–—|])\s+/);
+    const leftTeam = (lSegs.length >= 2 && directIsLeagueSeg(lSegs[0])) ? lSegs.slice(1).join(' - ').trim() : leftRaw;
+    const rawHome = directTrimJammed(leftTeam);
+
+    const rightRaw = cleaned.slice(m.index + m[0].length).split('|')[0];
+    const rSegs = rightRaw.split(/\s+(?:[-–—|])\s+/);
+    let rawAway = '';
+    let league = '';
+    if (rSegs.length >= 2) {
+      let li = 1;
+      for (let i = 1; i < rSegs.length; i++) { if (directIsLeagueSeg(rSegs[i])) { li = i; break; } }
+      rawAway = directTrimJammed(rSegs.slice(0, li).join(' - ').trim());
+      league = rSegs.slice(li).join(' - ').trim();
+    } else {
+      const jm = /\s+-(?=[A-Za-z])/.exec(rightRaw);
+      if (jm) { rawAway = rightRaw.slice(0, jm.index).trim(); league = rightRaw.slice(jm.index + jm[0].length).trim(); }
+      else { rawAway = rightRaw.trim(); }
+    }
+    const cleanHome = rawHome.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+    const cleanAway = rawAway.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+    if (cleanHome.length >= 2 && cleanAway.length >= 2) {
+      return { cleanHome: cleanHome, cleanAway: cleanAway, rawHome: rawHome, rawAway: rawAway, league: league };
+    }
+  }
+  return null;
+}
+
+function directIsSameTeam(a, b) {
+  const na = flNorm(a);
+  const nb = flNorm(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (na.length >= 4 && nb.length >= 4 && (na.indexOf(nb) !== -1 || nb.indexOf(na) !== -1)) return true;
+  const f = function (t) { return t.length >= 3 && t !== 'fc' && t !== 'afc' && t !== 'city' && t !== 'united'; };
+  const ta = na.split(' ').filter(f);
+  const tb = nb.split(' ').filter(f);
+  if (ta.length > 0 && tb.length > 0 && ta[0] === tb[0]) {
+    if ((na.indexOf('city') !== -1 && nb.indexOf('united') !== -1) || (na.indexOf('united') !== -1 && nb.indexOf('city') !== -1)) return false;
+    return true;
+  }
+  return false;
+}
+
+function directDedupeEntries(list) {
+  const sorted = list.slice().sort(function (a, b) { return a.startEpochMs - b.startEpochMs; });
+  const map = new Map();
+  for (let i = 0; i < sorted.length; i++) {
+    const e = sorted[i];
+    const h = flNorm(e.homeName);
+    const a = flNorm(e.awayName);
+    const key = h <= a ? (h + '|' + a) : (a + '|' + h);
+    if (!map.has(key)) map.set(key, e);
+  }
+  const out = [];
+  map.forEach(function (v) { out.push(v); });
+  return out;
+}
+
+function directHash(s) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (Math.imul(31, h) + s.charCodeAt(i)) | 0;
+  return h;
+}
+
+function directFmtClock(ms) {
+  const d = new Date(ms);
+  const hh = d.getHours();
+  const mm = d.getMinutes();
+  return (hh < 10 ? '0' : '') + hh + ':' + (mm < 10 ? '0' : '') + mm;
+}
+
+function fetchDirectEspnWebOs(dayStartMs, dayEndMs) {
+  const fmt = function (ms) {
+    const d = new Date(ms);
+    const mo = d.getUTCMonth() + 1;
+    const da = d.getUTCDate();
+    return '' + d.getUTCFullYear() + (mo < 10 ? '0' : '') + mo + (da < 10 ? '0' : '') + da;
+  };
+  const rawKeys = [fmt(dayStartMs - 4 * 3600000), fmt(dayStartMs), fmt(Math.max(dayStartMs, dayEndMs - 1))];
+  const keys = [];
+  rawKeys.forEach(function (k) { if (keys.indexOf(k) === -1) keys.push(k); });
+  return Promise.all(keys.map(function (dk) {
+    return directFetchText(DIRECT_ESPN_URL + '?dates=' + dk, 10000).then(function (txt) {
+      if (!txt) return null;
+      try {
+        const root = JSON.parse(txt);
+        const evs = (root && root.events) || [];
+        const out = [];
+        for (let i = 0; i < evs.length; i++) {
+          const ev = evs[i];
+          const km = Date.parse(String((ev && ev.date) || ''));
+          if (!isFinite(km) || km <= 0) continue;
+          const comp = ev.competitions && ev.competitions[0];
+          const cs = (comp && comp.competitors) || [];
+          let home = ''; let away = ''; let homeScore = null; let awayScore = null;
+          for (let j = 0; j < cs.length; j++) {
+            const c = cs[j];
+            const nm = String((c && c.team && (c.team.displayName || c.team.name)) || '').trim();
+            const sc = (c && c.score !== undefined && c.score !== null && String(c.score).trim() !== '') ? String(c.score).trim() : null;
+            if (c && c.homeAway === 'home') { home = nm; homeScore = sc; }
+            else if (c && c.homeAway === 'away') { away = nm; awayScore = sc; }
+          }
+          if (!home || !away) continue;
+          const st = (ev.status && ev.status.type) || {};
+          const rawState = String(st.state || '').toLowerCase();
+          const espnState = st.completed === true ? 'post' : rawState;
+          const sn = String(st.name || '').toUpperCase();
+          const sd = String(st.description || '').toUpperCase();
+          const pc = sn.indexOf('POSTPONE') !== -1 || sn.indexOf('CANCEL') !== -1 || sd.indexOf('POSTPONE') !== -1 || sd.indexOf('CANCEL') !== -1;
+          out.push({
+            homeName: home, awayName: away, kickoffMs: km,
+            state: espnState, isPostponedOrCanceled: pc,
+            homeScore: homeScore, awayScore: awayScore,
+          });
+        }
+        return out;
+      } catch (_e) { return null; }
+    });
+  })).then(function (results) {
+    const ok = [];
+    for (let i = 0; i < results.length; i++) {
+      if (results[i] !== null) {
+        for (let j = 0; j < results[i].length; j++) ok.push(results[i][j]);
+      }
+    }
+    return results.some(function (r) { return r !== null; }) ? ok : null;
+  });
+}
+
+function fetchDirectOptaWebOs(dayStartMs, dayEndMs, nowMs) {
+  const ensureCh = directBeinState.channelIds.size >= 9
+    ? Promise.resolve(directBeinState.channelIds)
+    : directFetchText(DIRECT_OPTA_CHANNELS_URL, 10000).then(function (txt) {
+        if (txt) {
+          try {
+            const rows = (JSON.parse(txt).rows) || [];
+            const re = /^beIN SPORTS ([1-9])$/i;
+            const map = new Map();
+            for (let i = 0; i < rows.length; i++) {
+              const nm = String((rows[i] && rows[i].name) || '').trim();
+              const id = String((rows[i] && rows[i].id) || '').trim();
+              const m = re.exec(nm);
+              if (m && id && !map.has(Number(m[1]))) map.set(Number(m[1]), id);
+            }
+            if (map.size > 0) directBeinState.channelIds = map;
+          } catch (_e) {}
+        }
+        return directBeinState.channelIds;
+      });
+  return ensureCh.then(function (chMap) {
+    if (!chMap.size) return null;
+    const endAfter = new Date(dayStartMs - 4 * 3600000).toISOString();
+    const startBefore = new Date(dayEndMs + 3600000).toISOString();
+    const pairs = [];
+    chMap.forEach(function (id, num) { pairs.push([num, id]); });
+    return Promise.all(pairs.map(function (p) {
+      const chNum = p[0];
+      const url = DIRECT_OPTA_EVENTS_URL + '?startBefore=' + encodeURIComponent(startBefore) + '&endAfter=' + encodeURIComponent(endAfter) + '&channelIds=' + encodeURIComponent(p[1]);
+      return directFetchText(url, 10000).then(function (txt) {
+        if (!txt) return null;
+        try {
+          const rows = (JSON.parse(txt).rows) || [];
+          const out = [];
+          for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            if (!row) continue;
+            const isLive = row.live === true || String((row.data && row.data.Live) || '').toLowerCase() === 'true';
+            if (!isLive || row.replay === true) continue;
+            const sName = String((row.sportType && row.sportType.name) || '').trim();
+            if (sName && sName.toLowerCase() !== 'football') continue;
+            const title = String(row.title || '').trim();
+            const cat = String(row.category || '').trim();
+            if (!title || directIsNonFootball(title, cat, '')) continue;
+            const startMs = Date.parse(String(row.startDate || ''));
+            if (!isFinite(startMs) || startMs <= 0) continue;
+            const rawStop = Date.parse(String(row.endDate || ''));
+            const hasStop = isFinite(rawStop) && rawStop > startMs;
+            const stopMs = hasStop ? rawStop : startMs + 115 * 60000;
+            const durMin = hasStop ? (rawStop - startMs) / 60000 : 115;
+            const inToday = (startMs >= dayStartMs && startMs < dayEndMs) || (startMs >= dayStartMs - 4 * 3600000 && startMs < dayStartMs && stopMs > nowMs);
+            if (!inToday || durMin < DIRECT_MIN_MATCH_MIN || durMin > DIRECT_MAX_MATCH_MIN) continue;
+            const parsed = directExtractTeamsAndLeague(title);
+            if (!parsed) continue;
+            out.push({
+              homeName: parsed.cleanHome, awayName: parsed.cleanAway,
+              rawHomeName: parsed.rawHome, rawAwayName: parsed.rawAway,
+              channelNumber: chNum, startEpochMs: startMs, stopEpochMs: stopMs,
+              leagueName: parsed.league || cat,
+            });
+          }
+          return out;
+        } catch (_e) { return null; }
+      });
+    })).then(function (results) {
+      let okCount = 0;
+      const flat = [];
+      for (let i = 0; i < results.length; i++) {
+        if (results[i] !== null) {
+          okCount++;
+          for (let j = 0; j < results[i].length; j++) flat.push(results[i][j]);
+        }
+      }
+      const minReq = chMap.size >= 6 ? 6 : chMap.size;
+      if (okCount < minReq) return null;
+      return directDedupeEntries(flat);
+    });
+  });
+}
+
+function directRefineWithEspn(entries, espn, requireEspn, dayStartMs, dayEndMs, nowMs) {
+  const out = [];
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    let matched = null;
+    for (let j = 0; j < espn.length; j++) {
+      const fx = espn[j];
+      const same = (directIsSameTeam(e.homeName, fx.homeName) && directIsSameTeam(e.awayName, fx.awayName)) ||
+        (directIsSameTeam(e.homeName, fx.awayName) && directIsSameTeam(e.awayName, fx.homeName));
+      if (!same) continue;
+      if (fx.kickoffMs >= e.startEpochMs - DIRECT_KICKOFF_BEFORE_MS && fx.kickoffMs <= e.startEpochMs + DIRECT_KICKOFF_AFTER_MS) {
+        matched = fx; break;
+      }
+    }
+    if (matched) {
+      if (matched.isPostponedOrCanceled) continue;
+      const isSwapped = !directIsSameTeam(e.homeName, matched.homeName);
+      const refStop = Math.max(e.stopEpochMs, matched.kickoffMs + 125 * 60000);
+      const inToday = (matched.kickoffMs >= dayStartMs && matched.kickoffMs < dayEndMs) ||
+        (matched.kickoffMs >= dayStartMs - 4 * 3600000 && matched.kickoffMs < dayStartMs && refStop > nowMs);
+      if (!inToday) continue;
+      out.push(Object.assign({}, e, {
+        startEpochMs: matched.kickoffMs,
+        stopEpochMs: refStop,
+        espnState: matched.state,
+        homeScore: isSwapped ? matched.awayScore : matched.homeScore,
+        awayScore: isSwapped ? matched.homeScore : matched.awayScore,
+      }));
+    } else if (!requireEspn) {
+      out.push(e);
+    }
+  }
+  return directDedupeEntries(out);
+}
+
+function fetchDirectBeinTodayMatchesWebOs(forceRefresh) {
+  const st = directBeinState;
+  const nowMs = Date.now();
+  const expired = st.fetchedAt <= 0 || nowMs >= st.expMs || nowMs - st.fetchedAt >= DIRECT_CACHE_TTL_MS ||
+    (st.matches.length === 0 && nowMs - st.fetchedAt >= DIRECT_EMPTY_TTL_MS);
+  if (!forceRefresh && !expired) {
+    return Promise.resolve({ matches: st.matches, fetchedAt: st.fetchedAt });
+  }
+  if (!st.inflight) {
+    const d0 = new Date(nowMs);
+    d0.setHours(0, 0, 0, 0);
+    const dayStartMs = d0.getTime();
+    const dayEndMs = dayStartMs + 24 * 3600000;
+    st.inflight = Promise.all([
+      ensureFlCatalogWebOs(nowMs),
+      fetchDirectEspnWebOs(dayStartMs, dayEndMs),
+      fetchDirectOptaWebOs(dayStartMs, dayEndMs, nowMs),
+    ]).then(function (arr) {
+      const logoIdx = arr[0];
+      const espn = arr[1];
+      const opta = arr[2];
+      const handleEntries = function (entries) {
+        if (entries === null) return { matches: st.matches, fetchedAt: st.fetchedAt || Date.now() };
+        const built = [];
+        for (let i = 0; i < entries.length; i++) {
+          const e = entries[i];
+          const homeLogo = flResolveUrl(logoIdx, e.rawHomeName, e.leagueName);
+          const awayLogo = flResolveUrl(logoIdx, e.rawAwayName, e.leagueName);
+          if (!homeLogo || !awayLogo) continue;
+          const effStop = e.stopEpochMs > e.startEpochMs
+            ? Math.min(e.startEpochMs + 165 * 60000, Math.max(e.startEpochMs + 105 * 60000, e.stopEpochMs))
+            : e.startEpochMs + DIRECT_LIVE_WINDOW_MS;
+          const status = e.espnState === 'post'
+            ? 'finished'
+            : e.espnState === 'in'
+              ? 'live'
+              : (nowMs >= effStop ? 'finished' : (nowMs >= e.startEpochMs - DIRECT_EARLY_LIVE_MS && nowMs < effStop ? 'live' : 'not_started'));
+          const lt = directFmtClock(e.startEpochMs);
+          built.push({
+            id: 'bein_direct_' + e.channelNumber + '_' + e.startEpochMs + '_' + directHash(e.homeName) + '_' + directHash(e.awayName),
+            externalMatchId: 'bein_ch_' + e.channelNumber,
+            homeName: e.homeName, awayName: e.awayName,
+            homeLogo: homeLogo, awayLogo: awayLogo,
+            homeScore: e.homeScore !== undefined ? e.homeScore : null,
+            awayScore: e.awayScore !== undefined ? e.awayScore : null,
+            rawTimeText: lt, startEpochMs: e.startEpochMs, stopEpochMs: effStop, localTimeText: lt,
+            status: status, watchUrl: 'bein://channel/' + e.channelNumber,
+            beinChannelNumber: e.channelNumber, channelLabel: 'beIN SPORTS ' + e.channelNumber,
+            leagueName: e.leagueName,
+          });
+        }
+        built.sort(function (a, b) {
+          const r = function (m) { return m.status === 'live' ? 0 : (m.status === 'finished' ? 2 : 1); };
+          const ra = r(a); const rb = r(b);
+          if (ra !== rb) return ra - rb;
+          if (a.startEpochMs !== b.startEpochMs) return a.startEpochMs - b.startEpochMs;
+          return (a.beinChannelNumber || 0) - (b.beinChannelNumber || 0);
+        });
+        st.matches = built;
+        st.fetchedAt = Date.now();
+        st.expMs = built.length === 0 ? Math.min(flComputeNext02AmMs(st.fetchedAt), st.fetchedAt + DIRECT_EMPTY_TTL_MS) : flComputeNext02AmMs(st.fetchedAt);
+        return { matches: st.matches, fetchedAt: st.fetchedAt };
+      };
+      if (opta !== null) {
+        const ref = (espn && espn.length > 0) ? directRefineWithEspn(opta, espn, false, dayStartMs, dayEndMs, nowMs) : opta;
+        return handleEntries(ref);
+      }
+      if (espn && espn.length > 0) {
+        return fetchXmltvBeinWebOs(nowMs).then(function (xmlEntries) {
+          const mapped = (xmlEntries || []).map(function (xe) {
+            return {
+              homeName: xe.homeName, awayName: xe.awayName,
+              rawHomeName: xe.homeName, rawAwayName: xe.awayName,
+              channelNumber: xe.channelNumber,
+              startEpochMs: xe.startEpochMs,
+              stopEpochMs: xe.stopEpochMs || (xe.startEpochMs + 115 * 60000),
+              leagueName: xe.leagueName || '',
+            };
+          });
+          const ref = mapped.length > 0 ? directRefineWithEspn(mapped, espn, true, dayStartMs, dayEndMs, nowMs) : null;
+          return handleEntries(ref);
+        });
+      }
+      return handleEntries(null);
+    }).then(function (res) {
+      st.inflight = null;
+      return res;
+    }, function () {
+      st.inflight = null;
+      return { matches: st.matches, fetchedAt: st.fetchedAt || Date.now() };
+    });
+  }
+  return st.inflight;
+}
+
+const directStatusState = { statuses: [], checkedAt: 0, inflight: null };
+function fetchLiveMatchStatusesWebOs() {
+  const nowMs = Date.now();
+  if (directStatusState.checkedAt > 0 && nowMs - directStatusState.checkedAt < 45000) {
+    return Promise.resolve({ statuses: directStatusState.statuses, checkedAt: directStatusState.checkedAt });
+  }
+  if (!directStatusState.inflight) {
+    const d0 = new Date(nowMs);
+    d0.setHours(0, 0, 0, 0);
+    const dayStartMs = d0.getTime();
+    const dayEndMs = dayStartMs + 24 * 3600000;
+    directStatusState.inflight = fetchDirectEspnWebOs(dayStartMs, dayEndMs).then(function (fixtures) {
+      if (fixtures && fixtures.length > 0) {
+        directStatusState.statuses = fixtures.map(function (fx) {
+          return {
+            homeName: fx.homeName,
+            awayName: fx.awayName,
+            kickoffMs: fx.kickoffMs,
+            state: fx.state || '',
+            isFinished: fx.state === 'post',
+            homeScore: fx.homeScore !== undefined ? fx.homeScore : null,
+            awayScore: fx.awayScore !== undefined ? fx.awayScore : null,
+          };
+        });
+        directStatusState.checkedAt = Date.now();
+      }
+      return { statuses: directStatusState.statuses, checkedAt: directStatusState.checkedAt || Date.now() };
+    }).then(function (r) {
+      directStatusState.inflight = null;
+      return r;
+    }, function () {
+      directStatusState.inflight = null;
+      return { statuses: directStatusState.statuses, checkedAt: directStatusState.checkedAt || Date.now() };
+    });
+  }
+  return directStatusState.inflight;
+}
+
+// Pure Node 8 MPEG-TS PAT/PMT + MPEG audio Layer I/II/III detector so LG webOS 5.x bypasses hls.js MSE
+// and plays HEVC/MPEG-2/MP2/AC-3/E-AC-3 directly on the TV native hardware <video> decoder.
+function parseTsStreamCodecsWebOs(buf) {
+  let pmtPid = -1; let videoPid = -1; let audioPid = -1;
+  let videoCodec = null; let audioCodec = null;
+  const len = buf.length; let start = 0;
+  while (start + 188 < len) {
+    if (buf[start] === 0x47 && (start + 188 >= len || buf[start + 188] === 0x47)) break;
+    start++;
+  }
+  for (let i = start; i + 188 <= len; i += 188) {
+    if (buf[i] !== 0x47) continue;
+    const pusi = (buf[i + 1] & 0x40) !== 0;
+    const pid = ((buf[i + 1] & 0x1f) << 8) | buf[i + 2];
+    if (pid !== 0 || !pusi) continue;
+    const afc = (buf[i + 3] >> 4) & 0x03;
+    if (afc === 0 || afc === 2) continue;
+    let off = i + 4;
+    if (afc === 3) off += 1 + buf[off];
+    if (off >= i + 188) continue;
+    off += 1 + buf[off];
+    if (off + 8 >= i + 188 || buf[off] !== 0x00) continue;
+    const secLen = ((buf[off + 1] & 0x0f) << 8) | buf[off + 2];
+    const end = Math.min(i + 188, off + 3 + secLen - 4);
+    for (let p = off + 8; p + 4 <= end; p += 4) {
+      if (((buf[p] << 8) | buf[p + 1]) !== 0) {
+        pmtPid = ((buf[p + 2] & 0x1f) << 8) | buf[p + 3];
+        break;
+      }
+    }
+    if (pmtPid >= 0) break;
+  }
+  if (pmtPid >= 0) {
+    for (let i = start; i + 188 <= len; i += 188) {
+      if (buf[i] !== 0x47) continue;
+      const pusi = (buf[i + 1] & 0x40) !== 0;
+      const pid = ((buf[i + 1] & 0x1f) << 8) | buf[i + 2];
+      if (pid !== pmtPid || !pusi) continue;
+      const afc = (buf[i + 3] >> 4) & 0x03;
+      if (afc === 0 || afc === 2) continue;
+      let off = i + 4;
+      if (afc === 3) off += 1 + buf[off];
+      if (off >= i + 188) continue;
+      off += 1 + buf[off];
+      if (off + 12 >= i + 188 || buf[off] !== 0x02) continue;
+      const secLen = ((buf[off + 1] & 0x0f) << 8) | buf[off + 2];
+      const progInfoLen = ((buf[off + 10] & 0x0f) << 8) | buf[off + 11];
+      const end = Math.min(i + 188, off + 3 + secLen - 4);
+      let p = off + 12 + progInfoLen;
+      while (p + 5 <= end) {
+        const st = buf[p];
+        const esPid = ((buf[p + 1] & 0x1f) << 8) | buf[p + 2];
+        const esInfoLen = ((buf[p + 3] & 0x0f) << 8) | buf[p + 4];
+        if (st === 0x1b && videoPid < 0) { videoPid = esPid; videoCodec = 'h264'; }
+        else if (st === 0x24 && videoPid < 0) { videoPid = esPid; videoCodec = 'hevc'; }
+        else if ((st === 0x01 || st === 0x02) && videoPid < 0) { videoPid = esPid; videoCodec = 'mpeg2video'; }
+        else if ((st === 0x0f || st === 0x11) && audioPid < 0) { audioPid = esPid; audioCodec = 'aac'; }
+        else if ((st === 0x03 || st === 0x04) && audioPid < 0) { audioPid = esPid; audioCodec = 'mp2_or_mp3'; }
+        else if (st === 0x81 && audioPid < 0) { audioPid = esPid; audioCodec = 'ac3'; }
+        else if ((st === 0x87 || st === 0xc2) && audioPid < 0) { audioPid = esPid; audioCodec = 'eac3'; }
+        p += 5 + esInfoLen;
+      }
+      break;
+    }
+  }
+  if (audioCodec === 'mp2_or_mp3' && audioPid >= 0) {
+    for (let i = start; i + 188 <= len; i += 188) {
+      if (buf[i] !== 0x47) continue;
+      const pusi = (buf[i + 1] & 0x40) !== 0;
+      const pid = ((buf[i + 1] & 0x1f) << 8) | buf[i + 2];
+      if (pid !== audioPid || !pusi) continue;
+      const afc = (buf[i + 3] >> 4) & 0x03;
+      if (afc === 0 || afc === 2) continue;
+      let off = i + 4;
+      if (afc === 3) off += 1 + buf[off];
+      if (off + 9 > i + 188 || buf[off] !== 0x00 || buf[off + 1] !== 0x00 || buf[off + 2] !== 0x01) continue;
+      const esStart = off + 9 + buf[off + 8];
+      for (let j = esStart; j + 3 < i + 188; j++) {
+        if (buf[j] === 0xff && (buf[j + 1] & 0xe0) === 0xe0) {
+          const ver = (buf[j + 1] >> 3) & 0x03;
+          const lyr = (buf[j + 1] >> 1) & 0x03;
+          if (ver === 0x01 || lyr === 0x00) continue;
+          if (lyr === 0x03) audioCodec = 'mp1';
+          else if (lyr === 0x02) audioCodec = 'mp2';
+          else if (lyr === 0x01) audioCodec = 'mp3';
+          break;
+        }
+      }
+      if (audioCodec !== 'mp2_or_mp3') break;
+    }
+  }
+  const preferNative = videoCodec === 'hevc' || videoCodec === 'mpeg2video' ||
+    audioCodec === 'mp2' || audioCodec === 'mp1' || audioCodec === 'mp2_or_mp3' ||
+    audioCodec === 'ac3' || audioCodec === 'eac3';
+  return { videoCodec: videoCodec, audioCodec: audioCodec, preferNativePlayer: preferNative };
+}
+
+function probeLiveCodecsWebOs(session, best) {
+  const getTarget = function () {
+    if (best.streamKind !== 'hls') return Promise.resolve(best.url);
+    const plText = best.initialPlaylistText || '';
+    const baseUrl = best.initialPlaylistUrl || best.url;
+    const pickSeg = function (txt, base) {
+      const lines = String(txt || '').split(/\r?\n/);
+      let skipNext = false;
+      for (let i = 0; i < lines.length; i++) {
+        const l = lines[i].trim();
+        if (!l) continue;
+        if (l.charAt(0) === '#') {
+          if (/^#EXT-X-STREAM-INF/i.test(l)) skipNext = true;
+          continue;
+        }
+        if (skipNext || /\.m3u8?(\?|$)/i.test(l)) { skipNext = false; continue; }
+        try { return urlMod.resolve(base, l); } catch (_e) { return null; }
+      }
+      return null;
+    };
+    if (plText) return Promise.resolve(pickSeg(plText, baseUrl));
+    return rawRequest(best.url, buildMediaHeadersForTarget(session, best.url), 3000, 3)
+      .then(function (o) {
+        return new Promise(function (resolve) {
+          const chunks = []; let total = 0; let done = false;
+          const fin = function () {
+            if (done) return;
+            done = true;
+            try { o.res.destroy(); } catch (_e) {}
+            resolve(pickSeg(Buffer.concat(chunks, total).toString('utf8'), o.finalUrl || best.url));
+          };
+          o.res.on('data', function (c) {
+            if (done) return;
+            chunks.push(c); total += c.length;
+            if (total >= 65536) fin();
+          });
+          o.res.on('end', fin);
+          o.res.on('error', fin);
+          setTimeout(fin, 2600);
+        });
+      })
+      .catch(function () { return null; });
+  };
+  return getTarget().then(function (segUrl) {
+    if (!segUrl) return null;
+    const hdrs = buildMediaHeadersForTarget(session, segUrl);
+    hdrs.Range = 'bytes=0-98303';
+    return rawRequest(segUrl, hdrs, 3000, 3).then(function (o) {
+      return new Promise(function (resolve) {
+        if (o.res.statusCode >= 400) { o.res.resume(); resolve(null); return; }
+        const chunks = []; let total = 0; let done = false;
+        const finish = function () {
+          if (done) return;
+          done = true;
+          try { o.res.destroy(); } catch (_e) {}
+          if (total < 376) { resolve(null); return; }
+          const full = Buffer.concat(chunks, total);
+          resolve(parseTsStreamCodecsWebOs(full));
+        };
+        o.res.on('data', function (c) {
+          if (done) return;
+          chunks.push(c); total += c.length;
+          if (total >= 98304) finish();
+        });
+        o.res.on('end', finish);
+        o.res.on('error', finish);
+        setTimeout(finish, 2600);
+      });
+    });
+  }).catch(function () { return null; });
 }
 
 // Periodically expire idle sessions

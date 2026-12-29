@@ -35,8 +35,9 @@ export function getDefaultSettings(): AppSettings {
     playerEngine: 'web',
     stalkerhekEnabled: true,
     hlsModeEnabled: true,
-    matchSourceMode: 'default',
+    matchSourceMode: 'bein_ar',
     beinFavoriteCategoryId: '',
+    beinFavoriteCategoryIds: [],
     beinFavoriteCategoryName: '',
     hideUnmatchedBeinMatches: false,
     starterTab: 'home',
@@ -58,6 +59,24 @@ export function loadSettings(): AppSettings {
       typeof parsed.stalkerhekEnabled === 'boolean'
         ? parsed.stalkerhekEnabled
         : defaults.stalkerhekEnabled;
+    const legacyId =
+      typeof parsed.beinFavoriteCategoryId === 'string'
+        ? parsed.beinFavoriteCategoryId.trim()
+        : '';
+    const seenIds = new Set<string>();
+    const multiIds: string[] = [];
+    if (Array.isArray(parsed.beinFavoriteCategoryIds)) {
+      for (let i = 0; i < parsed.beinFavoriteCategoryIds.length; i++) {
+        const id = String(parsed.beinFavoriteCategoryIds[i] || '').trim();
+        if (id && !seenIds.has(id)) {
+          seenIds.add(id);
+          multiIds.push(id);
+        }
+      }
+    }
+    if (legacyId && !seenIds.has(legacyId)) {
+      multiIds.push(legacyId);
+    }
     return {
       playerEngine: 'web',
       stalkerhekEnabled,
@@ -65,14 +84,9 @@ export function loadSettings(): AppSettings {
         typeof parsed.hlsModeEnabled === 'boolean'
           ? parsed.hlsModeEnabled
           : defaults.hlsModeEnabled,
-      matchSourceMode:
-        parsed.matchSourceMode === 'bein_ar' || parsed.matchSourceMode === 'default'
-          ? parsed.matchSourceMode
-          : defaults.matchSourceMode,
-      beinFavoriteCategoryId:
-        typeof parsed.beinFavoriteCategoryId === 'string'
-          ? parsed.beinFavoriteCategoryId.trim()
-          : '',
+      matchSourceMode: 'bein_ar',
+      beinFavoriteCategoryId: multiIds[0] || legacyId,
+      beinFavoriteCategoryIds: multiIds,
       beinFavoriteCategoryName:
         typeof parsed.beinFavoriteCategoryName === 'string'
           ? parsed.beinFavoriteCategoryName.trim()

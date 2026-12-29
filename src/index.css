@@ -207,16 +207,18 @@ select:focus,
   border: none !important;
   background-color: transparent !important;
   box-shadow: none !important;
-  transform: scale(1.03);
+  transform: scale(1.015);
   z-index: 20;
+}
+.zen-fav-cat-bar:active {
+  transform: scale(0.99);
 }
 .zen-fav-cat-bar .zen-fav-cat-label {
   display: inline-block;
   transform: scale(1);
-  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .zen-fav-cat-bar[data-focused="true"] .zen-fav-cat-label {
-  transform: scale(1.1);
+  transform: scale(1);
 }
 .zen-fav-cat-bar .zen-fav-cat-svg-rest {
   opacity: 1;
@@ -645,6 +647,18 @@ textarea[data-focusable="true"]:focus {
   animation: zenMatchesBallSpin 1000ms linear infinite;
   will-change: transform;
   transform-origin: center center;
+}
+
+@keyframes zenPinShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-0.5rem, 0, 0); }
+  40% { transform: translate3d(0.5rem, 0, 0); }
+  60% { transform: translate3d(-0.375rem, 0, 0); }
+  80% { transform: translate3d(0.375rem, 0, 0); }
+}
+
+.zen-pin-shake {
+  animation: zenPinShake 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Line-clamp fallback with -webkit- prefix for Chromium 68 */

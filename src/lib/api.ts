@@ -1,7 +1,7 @@
 import type {
   AppSettings,
   BeinScheduleEntry,
-  MatchSourceMode,
+  MatchLiveStatusSnapshot,
   MatchStreamResult,
   ResolvedStreamInfo,
   SportMatch,
@@ -412,10 +412,17 @@ export function getProxiedImageUrl(
 }
 
 export async function fetchMatches(
-  mode: MatchSourceMode = 'default'
+  forceRefresh = false
 ): Promise<{ matches: SportMatch[]; fetchedAt: number }> {
-  const qs = mode === 'bein_ar' ? '?mode=bein_ar' : '';
+  const qs = forceRefresh ? '?refresh=1' : '';
   return apiGet(`/api/matches${qs}`);
+}
+
+export async function fetchMatchStatuses(): Promise<{
+  statuses: MatchLiveStatusSnapshot[];
+  checkedAt: number;
+}> {
+  return apiGet('/api/matches/status');
 }
 
 export async function fetchBeinSchedule(

@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { KeyRound } from 'lucide-react';
 import { focusFirstInScope } from '../lib/dpad';
 import { ZenDialog, ZenDialogFooter, ZenDialogMenuOption } from './ZenDialog';
 import { ZenChangeUrlPngIcon, ZenDeleteIcon, ZenEditIcon } from './ZenIcons';
@@ -11,6 +12,8 @@ interface SourceOptionsModalProps {
   allowSubtitleWrap?: boolean;
   onRename: () => void;
   onEdit: () => void;
+  onEditUrl?: () => void;
+  onEditMac?: () => void;
   onDelete: () => void;
   onClose: () => void;
 }
@@ -23,6 +26,8 @@ export const SourceOptionsModal: React.FC<SourceOptionsModalProps> = ({
   allowSubtitleWrap = false,
   onRename,
   onEdit,
+  onEditUrl,
+  onEditMac,
   onDelete,
   onClose,
 }) => {
@@ -49,10 +54,17 @@ export const SourceOptionsModal: React.FC<SourceOptionsModalProps> = ({
           initialFocus
         />
         <ZenDialogMenuOption
-          label={isPortal ? 'Change portal URL & MAC' : 'Change playlist URL'}
+          label={isPortal ? 'Change portal URL' : 'Change playlist URL'}
           icon={<ZenChangeUrlPngIcon className="h-[1.125rem] w-[1.125rem]" />}
-          onClick={onEdit}
+          onClick={isPortal && onEditUrl ? onEditUrl : onEdit}
         />
+        {isPortal && (
+          <ZenDialogMenuOption
+            label="Change MAC address"
+            icon={<KeyRound className="h-[1.125rem] w-[1.125rem]" />}
+            onClick={onEditMac || onEdit}
+          />
+        )}
         <ZenDialogMenuOption
           label={isPortal ? 'Delete portal' : 'Delete playlist'}
           icon={<ZenDeleteIcon className="h-[1.125rem] w-[1.125rem]" />}

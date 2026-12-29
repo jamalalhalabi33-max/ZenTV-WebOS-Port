@@ -41,6 +41,7 @@ import {
   saveWatchProgress,
 } from '../lib/storage';
 import { clampVodSeekTime, formatVodTime, VOD_PLAYER_CONFIG } from '../lib/vodConfig';
+import { applyHighestHlsQuality, HIGH_QUALITY_HLS_OPTIONS } from '../lib/hlsQuality';
 
 interface TrackOption {
   id: string;
@@ -432,11 +433,13 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
           levelLoadingMaxRetry: VOD_PLAYER_CONFIG.hlsConfig.levelLoadingMaxRetry,
           fragLoadingMaxRetry: VOD_PLAYER_CONFIG.hlsConfig.fragLoadingMaxRetry,
           startLevel: VOD_PLAYER_CONFIG.hlsConfig.startLevel,
+          ...HIGH_QUALITY_HLS_OPTIONS,
         });
         hlsRef.current = hls;
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (cancelled || myGen !== playbackGenRef.current) return;
+          applyHighestHlsQuality(hls);
           refreshTracks(info);
           tryAutoplayVod();
         });
@@ -449,6 +452,9 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
         hls.on(Hls.Events.ERROR, (_evt, data) => {
           if (cancelled || myGen !== playbackGenRef.current || !data.fatal) return;
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            if (hls.manualLevel !== -1 && hls.levels.length > 1) {
+              hls.currentLevel = -1;
+            }
             if (!autoRetriedFreshRef.current && !item.isDirectStream) {
               autoRetriedFreshRef.current = true;
               setForceFreshNext(true);

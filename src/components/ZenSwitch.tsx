@@ -19,18 +19,20 @@ export const ZenSwitch: React.FC<ZenSwitchProps> = ({
   return (
     <span
       aria-hidden="true"
-      className={`relative inline-flex h-[2rem] w-[3.125rem] shrink-0 items-center rounded-full border-[1.5px] transition-colors duration-200 ${
+      className={`relative inline-flex h-[2.25rem] w-[3.375rem] shrink-0 items-center rounded-full border-[1.5px] transition-colors duration-200 ${
         checked
           ? 'border-[#F4D35E] bg-[#E3B923]'
           : 'border-[#564F43] bg-[#282520]'
       } ${disabled ? 'opacity-50' : ''}`}
+      style={{ transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' }}
     >
       <span
-        className={`inline-block h-[1.375rem] w-[1.375rem] rounded-full shadow-sm transition-transform duration-200 ${
+        className={`inline-block h-[1.5rem] w-[1.5rem] rounded-full shadow-sm transition-transform duration-200 ${
           checked
-            ? 'translate-x-[1.35rem] bg-[#14120E]'
-            : 'translate-x-[0.2rem] bg-[#E5DFD3]'
+            ? 'translate-x-[1.4375rem] bg-[#14120E]'
+            : 'translate-x-[0.25rem] bg-[#E5DFD3]'
         }`}
+        style={{ transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' }}
       />
     </span>
   );

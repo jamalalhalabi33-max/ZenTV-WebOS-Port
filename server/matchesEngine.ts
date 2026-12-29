@@ -1247,11 +1247,18 @@ export async function handleMatchImageProxy(req: Request, res: Response): Promis
     await assertSafeExternalUrl(targetUrl);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
+    const headers: Record<string, string> = {
+      'User-Agent': MATCHES_USER_AGENT,
+    };
+    if (targetUrl.includes('football-logos.cc')) {
+      headers.Accept = 'image/png,image/webp,image/*,*/*;q=0.8';
+    } else if (targetUrl.includes('siretv.net')) {
+      headers.Referer = 'https://siretv.net/';
+    } else {
+      headers.Referer = MATCHES_BASE_ORIGIN;
+    }
     const upstream = await fetch(targetUrl, {
-      headers: {
-        'User-Agent': MATCHES_USER_AGENT,
-        Referer: targetUrl.includes('siretv.net') ? 'https://siretv.net/' : MATCHES_BASE_ORIGIN,
-      },
+      headers,
       signal: controller.signal,
     }).finally(() => clearTimeout(timer));
 
@@ -1265,6 +1272,7 @@ export async function handleMatchImageProxy(req: Request, res: Response): Promis
       return;
     }
     res.setHeader('Content-Type', contentType);
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'public, max-age=86400');
     const stream = Readable.fromWeb(upstream.body as unknown as import('stream/web').ReadableStream);
     stream.on('error', () => {

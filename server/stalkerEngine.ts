@@ -876,7 +876,7 @@ async function fetchAllItvChannelsCached(
     try {
       const endpoint = portal.endpointUrl!;
       const origin = extractPortalOrigin(endpoint || portal.portalUrl);
-      const url = `${endpoint}?type=itv&action=get_all_channels&JsHttpRequest=1-xml`;
+      const url = `${endpoint}?type=itv&action=get_all_channels&force_ch_link_check=&JsHttpRequest=1-xml`;
       const parsed = await fetchJsonWithTimeout(url, buildPortalHeaders(portal, portal.lastToken));
       const jsObj = (parsed.js && typeof parsed.js === 'object' ? parsed.js : {}) as Record<string, unknown>;
       const data = Array.isArray(jsObj.data) ? jsObj.data : Array.isArray(parsed.js) ? (parsed.js as unknown[]) : [];

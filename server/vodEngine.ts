@@ -1244,7 +1244,7 @@ export async function handleVodCompatRemux(req: Request, res: Response): Promise
   if (!codecs.vcodec || codecs.vcodec === 'h264') {
     args.push('-c:v', 'copy');
   } else {
-    args.push('-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p');
+    args.push('-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-crf', '18');
   }
 
   if (codecs.acodec === 'aac') {

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ZenInlineDots, ZenProgressBar, ZenSkeletonCards } from './ZenLoading';
+import { ZenProgressBar, ZenSkeletonCards } from './ZenLoading';
 import type {
   FavoriteCategory,
   StalkerCategory,
@@ -8,7 +8,7 @@ import type {
   StalkerMediaType,
   StalkerPortal,
 } from '../types';
-import { fetchCategories, fetchOrderedList, getProxiedImageUrl } from '../lib/api';
+import { fetchCategories, getProxiedImageUrl } from '../lib/api';
 import { recallFocus, rememberFocus, waitAndFocus } from '../lib/dpad';
 import { fetchAllCategoryItems } from '../lib/fetchAllCategoryItems';
 import {
@@ -20,6 +20,7 @@ import {
   saveCachedList,
 } from '../lib/persistentCache';
 import { filterAndRank } from '../lib/searchMatcher';
+import { DISPLAY_WINDOW_SIZE, StalkerFastCatalog } from '../lib/stalkerFastCatalog';
 import { useLongPress } from '../hooks/useLongPress';
 import { MediaImage } from './MediaImage';
 import { VirtualGrid } from './VirtualGrid';
@@ -46,6 +47,7 @@ interface PortalBrowserViewProps {
   onPlayItem: (item: StalkerMediaItem, playlist: StalkerMediaItem[]) => void;
   onToggleFavorite: (portal: StalkerPortal, item: StalkerMediaItem) => void;
   onToggleFavoriteCategory: (portal: StalkerPortal, category: StalkerCategory) => void;
+  onNotify?: (msg: string) => void;
   onBackToHome: () => void;
 }
 
@@ -60,10 +62,30 @@ const SECTION_CARDS: Array<{
 ];
 
 const categoryCache = new Map<string, StalkerCategory[]>();
+const fastCatalogCache = new Map<string, StalkerFastCatalog>();
 const listCache = new Map<
   string,
   { items: StalkerMediaItem[]; totalItems: number }
 >();
+
+function getOrCreateFastCatalog(
+  cacheKey: string,
+  portalId: string,
+  mediaType: StalkerMediaType,
+  categoryId: string
+): StalkerFastCatalog {
+  const existing = fastCatalogCache.get(cacheKey);
+  if (existing) return existing;
+  const created = new StalkerFastCatalog({
+    contextKey: cacheKey,
+    portalId,
+    mediaType,
+    categoryId,
+    isAllCategory: !categoryId || categoryId === '*' || categoryId === '0',
+  });
+  fastCatalogCache.set(cacheKey, created);
+  return created;
+}
 
 interface CategoryCardProps {
   category: StalkerCategory;
@@ -75,7 +97,7 @@ interface CategoryCardProps {
   onLongPress: () => void;
 }
 
-/** 1:1 Android item_category_card.xml: 60dp (3.75rem) minHeight, 20dp (1.25rem) radius, 14sp (0.875rem) bold */
+/** 1:1 Android item_category_card.xml + bg_card_category_all.xml */
 const CategoryCard: React.FC<CategoryCardProps> = React.memo(({
   category,
   isFav,
@@ -87,6 +109,25 @@ const CategoryCard: React.FC<CategoryCardProps> = React.memo(({
 }) => {
   const handlers = useLongPress(onOpen, isAll ? undefined : onLongPress);
   const goldVariant = isAll || isFav;
+  const typeBadge = category.mediaType === 'itv' ? 'LIVE' : 'MOVIES';
+
+  if (isAll) {
+    return (
+      <button
+        type="button"
+        data-focusable="true"
+        data-focus-key={focusKey}
+        data-focus-default={isDefault ? 'true' : undefined}
+        data-card-variant="gold"
+        {...handlers}
+        className="zen-cat-all flex h-[3.75rem] w-full items-center justify-center rounded-[1.25rem] border px-[1rem] py-[0.75rem] text-center"
+      >
+        <div className="font-arabic line-clamp-1 text-[1.09375rem] font-bold leading-[1.1] text-[#FBF7EB]">
+          {category.title}
+        </div>
+      </button>
+    );
+  }
 
   return (
     <button
@@ -97,26 +138,23 @@ const CategoryCard: React.FC<CategoryCardProps> = React.memo(({
       data-card-variant={goldVariant ? 'gold' : undefined}
       {...handlers}
       className={`flex h-[3.75rem] w-full items-center rounded-[1.25rem] border px-[0.875rem] py-[0.75rem] text-left ${
-        isAll
-          ? 'zen-cat-all'
-          : isFav
-            ? 'border-[#5C4A21] bg-[#1E1E1E]'
-            : 'border-[#2C2C2C] bg-[#1E1E1E]'
+        isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
       <ZenPlaylistsPngIcon className="h-[1.375rem] w-[1.375rem] shrink-0" />
       <div className="ml-[0.75rem] mr-[0.5rem] min-w-0 flex-1">
-        <div
-          className={`font-arabic line-clamp-2 text-[0.875rem] font-bold leading-[1.05] ${
-            isAll ? 'text-[#FFF7DE]' : 'text-[#F4F1EA]'
-          }`}
-        >
+        <div className="font-arabic line-clamp-2 text-[0.875rem] font-bold leading-[1.05] text-[#F4F1EA]">
           {category.title}
         </div>
       </div>
-      {isFav && (
-        <ZenStarFilledIcon className="h-[1.125rem] w-[1.125rem] shrink-0 text-[#D4AF37]" />
-      )}
+      <span className="flex shrink-0 items-center">
+        <span className="flex h-[1.375rem] items-center rounded-[0.375rem] border border-[#D4AF37]/60 bg-[#262215] px-[0.5rem] text-[0.625rem] font-bold tracking-[0.04em] text-[#D4AF37]">
+          {typeBadge}
+        </span>
+        {isFav && (
+          <ZenStarFilledIcon className="ml-[0.5rem] h-[1.0625rem] w-[1.0625rem] shrink-0 text-[#D4AF37]" />
+        )}
+      </span>
     </button>
   );
 });
@@ -175,7 +213,7 @@ interface PosterCardProps {
   onLongPress: () => void;
 }
 
-/** 1:1 Android item_stalker_media_card.xml: 248dp (15.5rem) tall, 174dp (10.875rem) poster, 20dp radius */
+/** 1:1 Android f0a9d51 full-bleed edge-to-edge poster card: 248dp (15.5rem) tall, 20dp radius, 108dp bottom scrim */
 const PosterCard: React.FC<PosterCardProps> = React.memo(({
   item,
   mediaType,
@@ -195,22 +233,30 @@ const PosterCard: React.FC<PosterCardProps> = React.memo(({
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
       {...handlers}
-      className={`relative flex h-[15.5rem] w-full flex-col items-center rounded-[1.25rem] border px-[0.5rem] pb-[0.625rem] pt-[0.5rem] text-center ${
+      className={`relative block h-[15.5rem] w-full overflow-hidden rounded-[1.25rem] border p-0 text-center ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
-      <div className="zen-logo-vignette flex h-[10.875rem] w-full shrink-0 items-center justify-center overflow-hidden p-[0.125rem]">
-        <MediaImage src={imgUrl} alt={item.name} mediaType={mediaType} fit="contain" cacheScope="poster" />
+      <div className="absolute bottom-0 left-0 right-0 top-0">
+        <MediaImage src={imgUrl} alt={item.name} mediaType={mediaType} fit="cover" cacheScope="poster" />
       </div>
-      <div className="mt-[0.5rem] flex w-full flex-1 flex-col justify-center px-[0.25rem]">
-        <div className="font-arabic line-clamp-2 text-center text-[0.8125rem] font-bold leading-[1.12] text-[#F4F1EA]">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute bottom-0 left-0 right-0 h-[6.75rem]"
+        style={{
+          background:
+            'linear-gradient(to top, rgba(0, 0, 0, 0.94) 0%, rgba(0, 0, 0, 0.6) 50%, rgba(0, 0, 0, 0) 100%)',
+        }}
+      />
+      <div className="pointer-events-none absolute bottom-0 left-0 right-0 px-[0.625rem] pb-[0.75rem] pt-[0.5rem]">
+        <div className="font-arabic line-clamp-2 text-center text-[0.8125rem] font-bold leading-[1.15] text-[#F4F1EA]">
           {item.name}
         </div>
       </div>
       {isFav && (
         <span
           aria-hidden="true"
-          className="absolute right-[0.625rem] top-[0.625rem] flex h-[1.375rem] w-[1.375rem] items-center justify-center rounded-[0.375rem] border border-[#D4AF37] bg-[#262215]"
+          className="absolute right-[0.625rem] top-[0.625rem] flex h-[1.375rem] w-[1.375rem] items-center justify-center rounded-[0.375rem] border border-[#D4AF37] bg-[#262215]/95"
         >
           <ZenStarFilledIcon className="h-[0.875rem] w-[0.875rem] text-[#D4AF37]" />
         </span>
@@ -233,6 +279,7 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
   onPlayItem,
   onToggleFavorite,
   onToggleFavoriteCategory,
+  onNotify,
   onBackToHome,
 }) => {
   const [categories, setCategories] = useState<StalkerCategory[]>([]);
@@ -243,13 +290,12 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
   const [loadingItems, setLoadingItems] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [crossSearchItems, setCrossSearchItems] = useState<StalkerMediaItem[]>([]);
-  const [searchingAcross, setSearchingAcross] = useState(false);
-
+  const [catalogRevision, setCatalogRevision] = useState(0);
   const sectionScopeKey = `portal:${portal.id}:sections`;
   const catsScopeKey = `portal:${portal.id}:${section}:cats`;
   const itemsScopeKey = `portal:${portal.id}:${section}:cat:${activeCategory?.id || 'none'}`;
   const reqIdRef = useRef(0);
+  const activeCatalogRef = useRef<StalkerFastCatalog | null>(null);
   const catScrollRef = useRef<HTMLDivElement | null>(null);
   const itemScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -264,19 +310,49 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
     return set;
   }, [favorites, portal.id]);
 
-  const favCatKeys = useMemo(() => {
-    const set = new Set<string>();
+  const { favCatKeys, favCatTitleByKey } = useMemo(() => {
+    const keys = new Set<string>();
+    const titles = new Map<string, string>();
     for (let i = 0; i < favoriteCategories.length; i++) {
       const c = favoriteCategories[i];
       if (c.portalId === portal.id) {
-        set.add(`${c.mediaType}|${c.categoryId}`);
+        const k = `${c.mediaType}|${c.categoryId}`;
+        keys.add(k);
+        titles.set(k, c.title);
       }
     }
-    return set;
+    return { favCatKeys: keys, favCatTitleByKey: titles };
   }, [favoriteCategories, portal.id]);
 
+  const getOwningFavCategoryTitle = useCallback(
+    (item: StalkerMediaItem): string | null => {
+      if (activeCategory && !activeCategory.isAllCategory) {
+        const activeTitle = favCatTitleByKey.get(`${item.mediaType}|${activeCategory.id}`);
+        if (activeTitle) return activeTitle;
+      }
+      if (item.categoryId) {
+        const itemCatTitle = favCatTitleByKey.get(`${item.mediaType}|${item.categoryId}`);
+        if (itemCatTitle) return itemCatTitle;
+      }
+      return null;
+    },
+    [activeCategory, favCatTitleByKey]
+  );
+
+  const handleItemLongPress = useCallback(
+    (item: StalkerMediaItem) => {
+      const isStandalone = favItemKeys.has(`${item.mediaType}|${item.id}`);
+      const owningTitle = getOwningFavCategoryTitle(item);
+      if (!isStandalone && owningTitle) {
+        onNotify?.(`Already in Favorites (${owningTitle})`);
+        return;
+      }
+      onToggleFavorite(portal, item);
+    },
+    [favItemKeys, getOwningFavCategoryTitle, onNotify, onToggleFavorite, portal]
+  );
+
   useEffect(() => {
-    setCrossSearchItems([]);
     setError(null);
 
     if (!section) {
@@ -361,13 +437,31 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
       const myReq = ++reqIdRef.current;
       const trimmedSearch = searchQuery.trim();
       const cacheKey = `portal:${portal.id}:${section}:${activeCategory.id}`;
+      const catalog = getOrCreateFastCatalog(cacheKey, portal.id, section, activeCategory.id);
+      activeCatalogRef.current = catalog;
+
+      // Fast path 1: Already hydrated & complete in-memory StalkerFastCatalog (instant open & instant search!)
+      if (!forceRefresh && catalog.size > 0 && (catalog.isComplete || !trimmedSearch)) {
+        const view = trimmedSearch
+          ? catalog.searchWindow(trimmedSearch, 0, Math.max(DISPLAY_WINDOW_SIZE, catalog.size))
+          : { total: catalog.totalReported || catalog.size, items: catalog.getAllItems() };
+        setItems(view.items);
+        setTotalItems(view.total);
+        setCatalogRevision((r) => r + 1);
+        setLoadingItems(false);
+        waitAndFocus({ focusKey: recallFocus(itemsScopeKey), selector: '[data-focus-default="true"]' });
+        return;
+      }
 
       if (!trimmedSearch && !forceRefresh) {
         const memCached = listCache.get(cacheKey) || getCachedListSync(cacheKey);
         if (memCached && memCached.items.length > 0) {
           listCache.set(cacheKey, memCached);
-          setItems(memCached.items);
-          setTotalItems(memCached.totalItems);
+          catalog.ingestBatch(memCached.items);
+          catalog.markCompleted(memCached.totalItems, 1);
+          setItems(catalog.getAllItems());
+          setTotalItems(Math.max(memCached.totalItems, catalog.size));
+          setCatalogRevision((r) => r + 1);
           setLoadingItems(false);
           waitAndFocus({ focusKey: recallFocus(itemsScopeKey), selector: '[data-focus-default="true"]' });
           return;
@@ -376,8 +470,11 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
         if (myReq !== reqIdRef.current) return;
         if (persisted && persisted.items.length > 0) {
           listCache.set(cacheKey, persisted);
-          setItems(persisted.items);
-          setTotalItems(persisted.totalItems);
+          catalog.ingestBatch(persisted.items);
+          catalog.markCompleted(persisted.totalItems, 1);
+          setItems(catalog.getAllItems());
+          setTotalItems(Math.max(persisted.totalItems, catalog.size));
+          setCatalogRevision((r) => r + 1);
           setLoadingItems(false);
           waitAndFocus({ focusKey: recallFocus(itemsScopeKey), selector: '[data-focus-default="true"]' });
           return;
@@ -393,33 +490,42 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
           portal,
           mediaType: section,
           categoryId: activeCategory.id,
-          search: trimmedSearch,
+          search: trimmedSearch && !catalog.isComplete ? trimmedSearch : '',
           forceRefresh,
+          catalog: trimmedSearch ? undefined : catalog,
           isCancelled: () => myReq !== reqIdRef.current,
-          onProgress: (partial, partialTotal, latestPortal) => {
+          onProgress: ({ catalogSize, totalItems: partialTotal, portal: progPortal }) => {
             if (myReq !== reqIdRef.current) return;
-            setItems(partial);
-            setTotalItems(partialTotal);
-            if (!focusedFirst && partial.length > 0) {
+            if (!trimmedSearch) {
+              setItems(catalog.getAllItems().slice());
+              setTotalItems(Math.max(partialTotal, catalogSize));
+              setCatalogRevision((r) => r + 1);
+            }
+            if (!focusedFirst && catalogSize > 0) {
               focusedFirst = true;
               waitAndFocus({ focusKey: recallFocus(itemsScopeKey), selector: '[data-focus-default="true"]' });
             }
-            if (latestPortal.lastToken !== portal.lastToken || latestPortal.endpointUrl !== portal.endpointUrl) {
-              onUpdatePortal(latestPortal);
+            if (progPortal.lastToken !== portal.lastToken || progPortal.endpointUrl !== portal.endpointUrl) {
+              onUpdatePortal(progPortal);
             }
           },
         });
         if (!result || myReq !== reqIdRef.current) return;
 
-        const nextItems = result.items;
-        const finalTotal = Math.max(result.totalItems, nextItems.length);
-        setItems(nextItems);
-        setTotalItems(finalTotal);
-
-        if (!trimmedSearch) {
-          listCache.set(cacheKey, { items: nextItems, totalItems: finalTotal });
+        if (trimmedSearch) {
+          catalog.ingestBatch(result.items);
+          const searched = catalog.searchWindow(trimmedSearch, 0, Math.max(DISPLAY_WINDOW_SIZE, result.items.length));
+          setItems(searched.items);
+          setTotalItems(searched.total);
+        } else {
+          const nextItems = result.items;
+          const finalTotal = Math.max(result.totalItems, nextItems.length);
+          setItems(nextItems.slice());
+          setTotalItems(finalTotal);
+          listCache.set(cacheKey, { items: nextItems.slice(), totalItems: finalTotal });
           saveCachedList(cacheKey, nextItems, finalTotal);
         }
+        setCatalogRevision((r) => r + 1);
 
         if (!focusedFirst) {
           waitAndFocus({ focusKey: recallFocus(itemsScopeKey), selector: '[data-focus-default="true"]' });
@@ -440,62 +546,23 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
 
   useEffect(() => {
     if (!section || !activeCategory) return;
-    if (!searchQuery.trim()) {
+    const trimmed = searchQuery.trim();
+    const cacheKey = `portal:${portal.id}:${section}:${activeCategory.id}`;
+    const catalog = fastCatalogCache.get(cacheKey);
+    if (!trimmed) {
       void loadList(false);
+      return;
+    }
+    // Instant local search when StalkerFastCatalog is already populated (zero debounce lag / zero re-fetch!)
+    if (catalog && catalog.size > 0 && catalog.isComplete) {
       return;
     }
     const timer = window.setTimeout(() => {
       void loadList(false);
-    }, 260);
+    }, 220);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section, activeCategory?.id, searchQuery]);
-
-  useEffect(() => {
-    if (!section || activeCategory || !searchQuery.trim()) {
-      setCrossSearchItems([]);
-      setSearchingAcross(false);
-      return;
-    }
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      setSearchingAcross(true);
-      try {
-        const res = await Promise.all([1, 2, 3].map((p) =>
-          fetchOrderedList({
-            portal,
-            mediaType: section,
-            categoryId: '*',
-            page: p,
-            search: searchQuery.trim(),
-          })
-        ));
-        if (cancelled) return;
-        const seen = new Set<string>();
-        const merged: StalkerMediaItem[] = [];
-        for (const r of res) {
-          for (const it of r.result.items) {
-            const k = `${it.id}:${it.cmd}`;
-            if (!seen.has(k)) {
-              seen.add(k);
-              merged.push(it);
-            }
-          }
-        }
-        setCrossSearchItems(filterAndRank(merged, searchQuery, (it) => it.name));
-      } catch {
-        if (!cancelled) setCrossSearchItems([]);
-      } finally {
-        if (!cancelled) setSearchingAcross(false);
-      }
-    }, 300);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [section, activeCategory?.id, searchQuery, portal.id]);
 
   const visibleCategories = useMemo(
     () => filterAndRank(categories, searchQuery, (c) => c.title),
@@ -503,40 +570,41 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
   );
 
   const visibleItems = useMemo(() => {
-    if (!searchQuery.trim()) return items;
-    const cached = listCache.get(`portal:${portal.id}:${section}:${activeCategory?.id}`);
-    if (!cached || cached.items.length === 0) {
-      return filterAndRank(items, searchQuery, (it) => it.name);
+    const trimmed = searchQuery.trim();
+    if (!trimmed) return items;
+    const cacheKey = `portal:${portal.id}:${section}:${activeCategory?.id}`;
+    const catalog = fastCatalogCache.get(cacheKey);
+    if (catalog && catalog.size > 0) {
+      return catalog.searchWindow(trimmed, 0, Math.max(DISPLAY_WINDOW_SIZE, catalog.size)).items;
     }
-    const seen = new Set<string>();
-    const combined: StalkerMediaItem[] = [];
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      const k = `${it.id}:${it.cmd}:${it.seriesNumber || 0}`;
-      if (!seen.has(k)) {
-        seen.add(k);
-        combined.push(it);
-      }
-    }
-    for (let i = 0; i < cached.items.length; i++) {
-      const it = cached.items[i];
-      const k = `${it.id}:${it.cmd}:${it.seriesNumber || 0}`;
-      if (!seen.has(k)) {
-        seen.add(k);
-        combined.push(it);
-      }
-    }
-    return filterAndRank(combined, searchQuery, (it) => it.name);
-  }, [items, searchQuery, portal.id, section, activeCategory?.id]);
+    return filterAndRank(items, trimmed, (it) => it.name);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, searchQuery, portal.id, section, activeCategory?.id, catalogRevision]);
 
   const handleOpenCategory = useCallback(
     (cat: StalkerCategory) => {
       rememberFocus(catsScopeKey, `cat:${cat.id}`);
       const cacheKey = `portal:${portal.id}:${section}:${cat.id}`;
+      const catalog = section ? fastCatalogCache.get(cacheKey) : undefined;
       const memCached = !searchQuery.trim() ? listCache.get(cacheKey) || getCachedListSync(cacheKey) : null;
       setError(null);
-      if (memCached && memCached.items.length > 0) {
+      if (catalog && catalog.size > 0) {
+        activeCatalogRef.current = catalog;
+        const trimmed = searchQuery.trim();
+        const view = trimmed
+          ? catalog.searchWindow(trimmed, 0, Math.max(DISPLAY_WINDOW_SIZE, catalog.size))
+          : { total: catalog.totalReported || catalog.size, items: catalog.getAllItems() };
+        setItems(view.items);
+        setTotalItems(view.total);
+        setLoadingItems(!catalog.isComplete && !trimmed);
+      } else if (memCached && memCached.items.length > 0) {
         listCache.set(cacheKey, memCached);
+        if (section) {
+          const fc = getOrCreateFastCatalog(cacheKey, portal.id, section, cat.id);
+          fc.ingestBatch(memCached.items);
+          fc.markCompleted(memCached.totalItems, 1);
+          activeCatalogRef.current = fc;
+        }
         setItems(memCached.items);
         setTotalItems(memCached.totalItems);
         setLoadingItems(false);
@@ -665,11 +733,8 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
               <ZenBackIcon className="h-[1rem] w-[1rem]" />
               <span className="ml-[0.375rem] text-[0.75rem] font-bold text-[#9E9B93]">{portal.name}</span>
             </button>
-            <h1 className="truncate font-display text-[1.125rem] font-bold text-[#F4F1EA]">
-              {sectionLabel}
-            </h1>
             {categories.length > 0 && (
-              <span className="ml-[0.625rem] flex h-[1.375rem] shrink-0 items-center rounded-[0.375rem] border border-[#D4AF37] bg-[#262215] px-[0.5625rem] text-[0.6875rem] font-bold tabular-nums text-[#D4AF37]">
+              <span className="flex h-[1.375rem] shrink-0 items-center rounded-[0.375rem] border border-[#D4AF37] bg-[#262215] px-[0.5625rem] text-[0.6875rem] font-bold tabular-nums text-[#D4AF37]">
                 {categories.length.toLocaleString()}
               </span>
             )}
@@ -699,7 +764,7 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
           </button>
         </div>
 
-        <ZenProgressBar active={loadingCats || searchingAcross} className="mb-[0.375rem]" />
+        <ZenProgressBar active={loadingCats} className="mb-[0.375rem]" />
 
         <div ref={catScrollRef} className="zen-scroll min-h-0 flex-1 px-[0.375rem] pb-[1.5rem] pt-[0.375rem]">
           {error && (
@@ -742,65 +807,7 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
                 />
               )}
 
-              {searchQuery.trim() && (
-                <div className="mt-[1.25rem]">
-                  <div className="mb-[0.75rem] flex items-center text-[0.875rem] font-bold text-[#F4F1EA]">
-                    <span>Matching {sectionLabel}</span>
-                    {searchingAcross && (
-                      <ZenInlineDots className="ml-[0.5rem] text-[#D4AF37]" />
-                    )}
-                    {!searchingAcross && (
-                      <span className="ml-[0.5rem] text-[0.75rem] font-normal text-[#9E9B93]">
-                        {crossSearchItems.length} found
-                      </span>
-                    )}
-                  </div>
-                  {crossSearchItems.length > 0 && (
-                    <VirtualGrid
-                      items={crossSearchItems}
-                      rowHeightRem={section === 'itv' ? 4.25 : 15.5}
-                      gapRem={section === 'itv' ? 0.5 : 0.75}
-                      scrollContainerRef={catScrollRef}
-                      getColumns={(_px, dp) => {
-                        const w = dp ?? 738;
-                        return section === 'itv'
-                          ? w >= 680 ? 3 : w >= 400 ? 2 : 1
-                          : w >= 680 ? 4 : w >= 460 ? 3 : 2;
-                      }}
-                      getItemKey={(item) => `s_${item.id}_${item.seriesNumber || 0}`}
-                      overscanRows={section === 'itv' ? 3 : 2}
-                      renderItem={(item) => {
-                        const imgUrl = getProxiedImageUrl(item.logoUrl, portal, section === 'itv' ? 'logo' : 'poster');
-                        const fk = `search:${item.id}:${item.seriesNumber || 0}`;
-                        const isFav = favItemKeys.has(`${item.mediaType}|${item.id}`);
-                        return section === 'itv' ? (
-                          <ChannelRowCard
-                            item={item}
-                            isFav={isFav}
-                            focusKey={fk}
-                            isDefault={false}
-                            onOpen={() => handleItemActivate(item, crossSearchItems)}
-                            onLongPress={() => onToggleFavorite(portal, item)}
-                          />
-                        ) : (
-                          <PosterCard
-                            item={item}
-                            mediaType={section}
-                            imgUrl={imgUrl}
-                            isFav={isFav}
-                            focusKey={fk}
-                            isDefault={false}
-                            onOpen={() => handleItemActivate(item, crossSearchItems)}
-                            onLongPress={() => onToggleFavorite(portal, item)}
-                          />
-                        );
-                      }}
-                    />
-                  )}
-                </div>
-              )}
-
-              {visibleCategories.length === 0 && !searchingAcross && crossSearchItems.length === 0 && (
+              {visibleCategories.length === 0 && (
                 <div className="flex h-[14rem] flex-col items-center justify-center text-center">
                   <p className="font-display text-[1rem] font-bold text-[#F4F1EA]">
                     Nothing matched your search
@@ -896,11 +903,14 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
             renderItem={(item, idx) => (
               <ChannelRowCard
                 item={item}
-                isFav={favItemKeys.has(`${item.mediaType}|${item.id}`)}
+                isFav={
+                  favItemKeys.has(`${item.mediaType}|${item.id}`) ||
+                  Boolean(getOwningFavCategoryTitle(item))
+                }
                 focusKey={`item:${item.id}:${item.seriesNumber || 0}`}
                 isDefault={idx === 0}
                 onOpen={() => handleItemActivate(item, visibleItems)}
-                onLongPress={() => onToggleFavorite(portal, item)}
+                onLongPress={() => handleItemLongPress(item)}
               />
             )}
           />
@@ -920,11 +930,14 @@ export const PortalBrowserView: React.FC<PortalBrowserViewProps> = ({
                 item={item}
                 mediaType={section}
                 imgUrl={getProxiedImageUrl(item.logoUrl, portal, 'poster')}
-                isFav={favItemKeys.has(`${item.mediaType}|${item.id}`)}
+                isFav={
+                  favItemKeys.has(`${item.mediaType}|${item.id}`) ||
+                  Boolean(getOwningFavCategoryTitle(item))
+                }
                 focusKey={`item:${item.id}:${item.seriesNumber || 0}`}
                 isDefault={idx === 0}
                 onOpen={() => handleItemActivate(item, visibleItems)}
-                onLongPress={() => onToggleFavorite(portal, item)}
+                onLongPress={() => handleItemLongPress(item)}
               />
             )}
           />

@@ -11,6 +11,11 @@ import {
   shouldClearBeinEpgFor2amCutoff,
   shouldClearMatchesFor2pmCutoff,
 } from './matchesSchedule';
+import {
+  MATCH_LOGO_CACHE_KEY_SUFFIX,
+  isTransparentMatchLogoUrl,
+  polishLogoBlobToDataUrl,
+} from './matchLogoPolish';
 
 const DB_NAME = 'zentv_cache_v1';
 const DB_VERSION = 2;
@@ -477,6 +482,81 @@ export function resolveAndCacheLogo(
   return task;
 }
 
+export function makePolishedTeamLogoKey(rawOrProxiedUrl: string): string {
+  return `${rawOrProxiedUrl}${MATCH_LOGO_CACHE_KEY_SUFFIX}`;
+}
+
+export function getCachedPolishedTeamLogoSync(
+  rawUrl: string | null | undefined
+): string | null {
+  if (!rawUrl) return null;
+  if (rawUrl.startsWith('data:') || rawUrl.startsWith('./')) return rawUrl;
+  return memTeamLogos.get(makePolishedTeamLogoKey(rawUrl)) || null;
+}
+
+/**
+ * Resolves a team crest from memory/IndexedDB under versioned `#zen_match_v3s` key;
+ * downloads once, strips solid white boxes (when not from football-logos.cc),
+ * adds white contour halo to dark/monochrome crests, and persists the processed PNG data URL.
+ */
+export function resolveAndCachePolishedTeamLogo(
+  proxiedUrl: string | null | undefined,
+  rawUrl: string | null | undefined
+): Promise<string | null> {
+  if (!proxiedUrl || !rawUrl) return Promise.resolve(null);
+  if (rawUrl.startsWith('data:') || rawUrl.startsWith('./')) return Promise.resolve(rawUrl);
+
+  const versionedUrl = makePolishedTeamLogoKey(rawUrl);
+  const mem = memTeamLogos.get(versionedUrl);
+  if (mem) return Promise.resolve(mem);
+
+  const key = makeLogoKey('team', versionedUrl);
+  const existing = inflightLogos.get(key);
+  if (existing) return existing;
+
+  const task = (async (): Promise<string | null> => {
+    const stored = await idbGet<StoredLogoRecord>(STORE_LOGOS, key);
+    if (stored && stored.dataUrl) {
+      memTeamLogos.set(versionedUrl, stored.dataUrl);
+      return stored.dataUrl;
+    }
+
+    try {
+      const res = await fetch(proxiedUrl, { method: 'GET' });
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      if (!blob || blob.size === 0 || blob.size > 3 * 1024 * 1024) return null;
+      if (
+        blob.type &&
+        blob.type.indexOf('image/') !== 0 &&
+        blob.type.indexOf('application/octet-stream') !== 0
+      ) {
+        return null;
+      }
+      const stripWhiteBox = !isTransparentMatchLogoUrl(rawUrl);
+      const dataUrl = await polishLogoBlobToDataUrl(blob, stripWhiteBox);
+      if (!dataUrl) return null;
+      memTeamLogos.set(versionedUrl, dataUrl);
+      const record: StoredLogoRecord = {
+        key,
+        scope: 'team',
+        url: versionedUrl,
+        dataUrl,
+        updatedAt: Date.now(),
+      };
+      await idbPut(STORE_LOGOS, null, record);
+      return dataUrl;
+    } catch {
+      return null;
+    } finally {
+      inflightLogos.delete(key);
+    }
+  })();
+
+  inflightLogos.set(key, task);
+  return task;
+}
+
 /**
  * Background logo pre-cacher with strict concurrency cap so scrolling stays silky-smooth.
  * Automatically skips URLs already present in memory/IndexedDB.
@@ -559,6 +639,48 @@ async function clearTeamLogosOnly(): Promise<void> {
       resolve();
     }
   });
+}
+
+export async function saveCachedMatchesDaily(
+  matches: SportMatch[],
+  sourceMode: MatchSourceMode = 'bein_ar',
+  nowMs = Date.now()
+): Promise<void> {
+  const cutoff = getLatestDaily2amCutoffMs(nowMs);
+  writeLsCutoff(cutoff);
+  writeBeinEpgLsCutoff(cutoff);
+  const entry: CachedMatchesEntry = {
+    matches,
+    fetchedAt: nowMs,
+    lastCleanupCutoffMs: cutoff,
+    sourceMode,
+  };
+  await idbPut(STORE_MATCHES, MATCHES_RECORD_KEY, entry);
+}
+
+/**
+ * Checks whether local 2:00 AM has passed since the last cleanup.
+ * When it has: deletes ONLY cached matches and polished team logos (leaving favorite channel logos intact),
+ * updates the recorded cutoff, and returns `true` so callers fetch fresh matches & logos.
+ */
+export async function clearTeamLogosAndMatchesIfPast2am(nowMs = Date.now()): Promise<boolean> {
+  const lsCutoff = Math.max(readLsCutoff() || 0, readBeinEpgLsCutoff() || 0);
+  const stored = await getCachedMatches();
+  const lastCutoff = Math.max(lsCutoff, stored?.lastCleanupCutoffMs || 0);
+
+  if (!shouldClearBeinEpgFor2amCutoff(lastCutoff || null, nowMs)) {
+    return false;
+  }
+
+  await clearTeamLogosOnly();
+  await Promise.all([
+    idbDelete(STORE_MATCHES, MATCHES_RECORD_KEY),
+    idbDelete(STORE_MATCHES, BEIN_EPG_RECORD_KEY),
+  ]);
+  const newCutoff = getLatestDaily2amCutoffMs(nowMs);
+  writeLsCutoff(newCutoff);
+  writeBeinEpgLsCutoff(newCutoff);
+  return true;
 }
 
 /**

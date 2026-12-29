@@ -9,6 +9,7 @@ import { ZenDialog } from './ZenDialog';
 interface AddPortalModalProps {
   open: boolean;
   editingPortal?: StalkerPortal | null;
+  initialFocusField?: 'url' | 'mac';
   onClose: () => void;
   onSave: (portal: StalkerPortal) => void;
 }
@@ -26,6 +27,7 @@ function makePortalId(): string {
 export const AddPortalModal: React.FC<AddPortalModalProps> = ({
   open,
   editingPortal,
+  initialFocusField = 'url',
   onClose,
   onSave,
 }) => {
@@ -122,7 +124,7 @@ export const AddPortalModal: React.FC<AddPortalModalProps> = ({
             onChange={(e) => setPortalUrl(e.target.value)}
             placeholder="http://example.com:8080/c/"
             data-focusable="true"
-            data-modal-initial="true"
+            data-modal-initial={initialFocusField === 'url' ? 'true' : undefined}
             className="h-[2.875rem] w-full rounded-[0.625rem] border border-[#3A352D] bg-[#131210] px-[0.875rem] text-[0.875rem] text-[#F4F1EA] placeholder-[#68655E]"
           />
         </div>
@@ -138,6 +140,7 @@ export const AddPortalModal: React.FC<AddPortalModalProps> = ({
               onChange={(e) => setMacAddress(formatMacInput(e.target.value))}
               placeholder="00:1A:79:XX:XX:XX"
               data-focusable="true"
+              data-modal-initial={initialFocusField === 'mac' ? 'true' : undefined}
               className="h-[2.875rem] w-full rounded-[0.625rem] border border-[#3A352D] bg-[#131210] px-[0.875rem] font-mono text-[0.875rem] tracking-wide text-[#F4F1EA] placeholder-[#68655E]"
             />
           </div>

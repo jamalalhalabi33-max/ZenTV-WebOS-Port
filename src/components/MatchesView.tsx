@@ -1,144 +1,39 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AppSettings,
-  BeinScheduleEntry,
   FavoriteCategory,
-  MatchServer,
+  ResolvedBeinServer,
   SportMatch,
   StalkerMediaItem,
   StalkerPortal,
 } from '../types';
-import {
-  destroyMatchSession,
-  fetchBeinSchedule,
-  fetchMatches,
-  getMatchLogoUrl,
-  resolveMatchStreams,
-} from '../lib/api';
-import { annotateMatchesWithSchedule, findBeinChannelInSchedule } from '../lib/beinMatcher';
-import { resolveBeinChannelTarget } from '../lib/beinResolver';
+import { fetchMatches, fetchMatchStatuses, getMatchLogoUrl } from '../lib/api';
+import { getEffectiveBeinCategoryIds, resolveBeinServersForChannel } from '../lib/beinResolver';
 import { recallFocus, rememberFocus, waitAndFocus } from '../lib/dpad';
 import {
-  collectMatchLogoUrls,
+  applyEspnStatusesToMatches,
+  formatMatchLocalTime,
   getNextDaily2amCutoffMs,
-  getNextDaily2pmCutoffMs,
   getNextMatchRefreshDelayMs,
+  hasMatchInEndgameWindow,
+  isMatchEndedOrExpired,
+  isMatchLiveNow,
 } from '../lib/matchesSchedule';
 import {
-  clearBeinEpgCacheIfPast2am,
-  clearTeamLogosAndMatchesIfPast2pm,
-  getCachedBeinEpg,
-  getCachedLogoSync,
+  clearTeamLogosAndMatchesIfPast2am,
   getCachedMatches,
+  getCachedPolishedTeamLogoSync,
   hydrateCachedLogos,
-  prefetchLogos,
-  resolveAndCacheLogo,
-  saveCachedBeinEpg,
-  saveCachedMatches,
+  resolveAndCachePolishedTeamLogo,
+  saveCachedMatchesDaily,
 } from '../lib/persistentCache';
-import { MatchPlayerModal } from './MatchPlayerModal';
+import { MatchServerPickerModal } from './MatchServerPickerModal';
 import { ZenMatchesIcon, ZenRefreshIcon } from './ZenIcons';
 import { ZenMatchesLoading } from './ZenLoading';
 
-const EARLY_LIVE_WINDOW_MS = 90_000;
-const LIVE_WINDOW_MS = 130 * 60_000;
+const ENDGAME_POLL_INTERVAL_MS = 2 * 60_000;
 
-function isMatchLiveNow(match: SportMatch, nowMs: number): boolean {
-  if (match.status === 'finished') return false;
-  if (match.status === 'live') return true;
-  if (match.startEpochMs > 0) {
-    const start = match.startEpochMs - EARLY_LIVE_WINDOW_MS;
-    const end = match.startEpochMs + LIVE_WINDOW_MS;
-    return nowMs >= start && nowMs <= end;
-  }
-  return false;
-}
-
-function preserveKnownKickoffTimes(
-  freshMatches: SportMatch[],
-  prevMatches: SportMatch[]
-): SportMatch[] {
-  if (!prevMatches.length) return freshMatches;
-  const byId = new Map(prevMatches.map((m) => [m.id, m]));
-  return freshMatches.map((m) => {
-    if (m.startEpochMs > 0) return m;
-    const prev = byId.get(m.id);
-    if (!prev || prev.startEpochMs <= 0) return m;
-    return {
-      ...m,
-      startEpochMs: prev.startEpochMs,
-      localTimeText: m.localTimeText === 'TBD' ? prev.localTimeText : m.localTimeText,
-    };
-  });
-}
-
-interface TeamLogoSlotProps {
-  logoUrl: string;
-  teamName: string;
-  ended: boolean;
-}
-
-/** Compact equidistant team crest slot (72dp = 4.5rem) inside flex-1 half */
-const TeamLogoSlot: React.FC<TeamLogoSlotProps> = ({ logoUrl, teamName, ended }) => {
-  const proxied = getMatchLogoUrl(logoUrl);
-  const [resolvedSrc, setResolvedSrc] = useState<string | null>(() => {
-    if (!proxied) return null;
-    return getCachedLogoSync(proxied, 'team') || proxied;
-  });
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    setFailed(false);
-    if (!proxied) {
-      setResolvedSrc(null);
-      return;
-    }
-    const cached = getCachedLogoSync(proxied, 'team');
-    if (cached) {
-      setResolvedSrc(cached);
-      return;
-    }
-    setResolvedSrc(proxied);
-    void resolveAndCacheLogo(proxied, 'team').then((dataUrl) => {
-      if (active && dataUrl) {
-        setResolvedSrc(dataUrl);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [proxied]);
-
-  return (
-    <div className="flex min-w-0 flex-1 items-center justify-center overflow-hidden">
-      {resolvedSrc && !failed ? (
-        <img
-          src={resolvedSrc}
-          alt={teamName}
-          onError={() => setFailed(true)}
-          draggable={false}
-          className={`h-[4.5rem] w-[4.5rem] select-none object-contain p-[0.2rem] ${
-            ended ? 'opacity-45 grayscale-[55%] brightness-75' : 'opacity-100'
-          }`}
-        />
-      ) : (
-        <div
-          className={`flex h-[4.5rem] w-[4.5rem] flex-col items-center justify-center text-center ${
-            ended ? 'opacity-45' : 'opacity-90'
-          }`}
-        >
-          <ZenMatchesIcon className="h-[2.25rem] w-[2.25rem] text-[#D4AF37]/75" />
-          {teamName && (
-            <span className="font-arabic mt-[0.2rem] line-clamp-1 max-w-full text-[0.6875rem] font-bold text-[#F4F1EA]">
-              {teamName}
-            </span>
-          )}
-        </div>
-      )}
-    </div>
-  );
-};
+type LogoStatus = 'loading' | 'ready' | 'failed';
 
 interface MatchesViewProps {
   settings: AppSettings;
@@ -163,108 +58,111 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
 }) => {
   const [matches, setMatches] = useState<SportMatch[]>([]);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+  // Keyed by raw logo URL -> polished PNG data URL (or status)
+  const [logoSrcMap, setLogoSrcMap] = useState<Record<string, string>>({});
+  const [logoStatusMap, setLogoStatusMap] = useState<Record<string, LogoStatus>>({});
+  const [logosHydrated, setLogosHydrated] = useState(false);
 
-  const [activePlayback, setActivePlayback] = useState<{
-    match: SportMatch;
-    sessionId?: string;
-    servers: MatchServer[];
-    initialServerIndex: number;
-    embedUrl?: string | null;
-    embedReferer?: string | null;
+  const [serverPicker, setServerPicker] = useState<{
+    matchId: string;
+    channelNumber: number;
+    servers: ResolvedBeinServer[];
   } | null>(null);
 
   const mountedRef = useRef(true);
   const hasLoadedRef = useRef(false);
-  const matchesRef = useRef<SportMatch[]>([]);
-  const beinScheduleRef = useRef<BeinScheduleEntry[]>([]);
   const kickoffTimerRef = useRef<number | null>(null);
-  const dailyCutoffTimerRef = useRef<number | null>(null);
+  const endgameTimerRef = useRef<number | null>(null);
   const epgCutoffTimerRef = useRef<number | null>(null);
-  const sourceMode = settings.matchSourceMode || 'default';
+  const logoAttemptedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    matchesRef.current = matches;
-  }, [matches]);
+    onModalActiveChange?.(Boolean(serverPicker));
+  }, [serverPicker, onModalActiveChange]);
 
-  useEffect(() => {
-    onModalActiveChange?.(Boolean(activePlayback));
-  }, [activePlayback, onModalActiveChange]);
+  const ensureLogosPolished = useCallback((list: SportMatch[]) => {
+    const urlsToFetch: string[] = [];
+    const syncHits: Record<string, string> = {};
+    const syncStatuses: Record<string, LogoStatus> = {};
 
-  const applyBeinScheduleAndCache = useCallback(
-    async (
-      list: SportMatch[],
-      forceRefreshEpg: boolean,
-      nowMs: number
-    ): Promise<SportMatch[]> => {
-      if (sourceMode !== 'bein_ar' || !list.length) return list;
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      const pair = [m.homeLogo, m.awayLogo];
+      for (let j = 0; j < pair.length; j++) {
+        const raw = (pair[j] || '').trim();
+        if (!raw) continue;
+        const cached = getCachedPolishedTeamLogoSync(raw);
+        if (cached) {
+          syncHits[raw] = cached;
+          syncStatuses[raw] = 'ready';
+          logoAttemptedRef.current.add(raw);
+        } else if (!logoAttemptedRef.current.has(raw)) {
+          logoAttemptedRef.current.add(raw);
+          syncStatuses[raw] = 'loading';
+          urlsToFetch.push(raw);
+        }
+      }
+    }
 
-      let entries: BeinScheduleEntry[] = [];
-      let source: string | undefined;
-      let cachedFallback: BeinScheduleEntry[] = [];
-      if (!forceRefreshEpg) {
-        const cachedEpg = await getCachedBeinEpg();
-        if (cachedEpg && cachedEpg.entries.length > 0) {
-          if (cachedEpg.source === 'xmltv') {
-            entries = cachedEpg.entries;
-            source = cachedEpg.source;
-          } else {
-            cachedFallback = cachedEpg.entries;
+    if (Object.keys(syncHits).length > 0) {
+      setLogoSrcMap((prev) => ({ ...prev, ...syncHits }));
+    }
+    if (Object.keys(syncStatuses).length > 0) {
+      setLogoStatusMap((prev) => ({ ...prev, ...syncStatuses }));
+    }
+
+    if (!urlsToFetch.length) return;
+
+    let idx = 0;
+    const concurrency = Math.min(4, urlsToFetch.length);
+    for (let w = 0; w < concurrency; w++) {
+      const runNext = () => {
+        if (!mountedRef.current || idx >= urlsToFetch.length) return;
+        const raw = urlsToFetch[idx++];
+        const proxied = getMatchLogoUrl(raw);
+        if (!proxied) {
+          if (mountedRef.current) {
+            setLogoStatusMap((prev) => ({ ...prev, [raw]: 'failed' }));
           }
+          runNext();
+          return;
         }
-      }
-
-      if (!entries.length) {
-        try {
-          const sched = await fetchBeinSchedule(forceRefreshEpg);
-          entries = sched.entries || [];
-          source = sched.source;
-        } catch {
-          // Keep existing cached fallback if offline
-        }
-      }
-
-      if (!entries.length && cachedFallback.length > 0) {
-        entries = cachedFallback;
-      }
-      if (!entries.length) return list;
-      beinScheduleRef.current = entries;
-      const { matches: annotated, channelMap } = annotateMatchesWithSchedule(list, entries);
-      await saveCachedBeinEpg(entries, channelMap, nowMs, source);
-      return annotated;
-    },
-    [sourceMode]
-  );
+        void resolveAndCachePolishedTeamLogo(proxied, raw)
+          .then((dataUrl) => {
+            if (!mountedRef.current) return;
+            if (dataUrl) {
+              setLogoSrcMap((prev) => ({ ...prev, [raw]: dataUrl }));
+              setLogoStatusMap((prev) => ({ ...prev, [raw]: 'ready' }));
+            } else {
+              setLogoStatusMap((prev) => ({ ...prev, [raw]: 'failed' }));
+            }
+          })
+          .finally(runNext);
+      };
+      runNext();
+    }
+  }, []);
 
   const loadMatches = useCallback(
-    async (isSilent: boolean, forceRefreshEpg = false) => {
-      if (!isSilent && !hasLoadedRef.current) setLoading(true);
-      if (isSilent) setRefreshing(true);
+    async (forceRefresh = false) => {
+      if (!hasLoadedRef.current) setLoading(true);
       try {
-        const data = await fetchMatches(sourceMode);
+        const data = await fetchMatches(forceRefresh);
         if (!mountedRef.current) return;
         const freshList = data.matches || [];
-        const mergedList = preserveKnownKickoffTimes(freshList, matchesRef.current);
         const now = Date.now();
-        const finalList =
-          sourceMode === 'bein_ar'
-            ? await applyBeinScheduleAndCache(mergedList, forceRefreshEpg, now)
-            : mergedList;
-        if (!mountedRef.current) return;
-        matchesRef.current = finalList;
-        setMatches(finalList);
+        setMatches(freshList);
         setNowMs(now);
         setError(null);
         hasLoadedRef.current = true;
-        // Persist matches & only cache brand-new team logo URLs (existing cached logos stay untouched!)
-        await saveCachedMatches(finalList, sourceMode, now);
-        const logoUrls = collectMatchLogoUrls(finalList)
-          .map((u) => getMatchLogoUrl(u))
-          .filter((u): u is string => Boolean(u));
-        prefetchLogos(logoUrls, 'team');
+        if (forceRefresh) {
+          logoAttemptedRef.current.clear();
+        }
+        ensureLogosPolished(freshList);
+        await saveCachedMatchesDaily(freshList, 'bein_ar', now);
       } catch (err) {
         if (!mountedRef.current) return;
         if (!hasLoadedRef.current) {
@@ -273,76 +171,63 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
       } finally {
         if (mountedRef.current) {
           setLoading(false);
-          setRefreshing(false);
         }
       }
     },
-    [sourceMode, applyBeinScheduleAndCache]
+    [ensureLogosPolished]
   );
 
-  // Initial load: enforce 2:00 AM beIN EPG & 2:00 PM matches/logos cutoffs, hydrate cache first
+  // Initial load: enforce daily 02:00 AM purge for matches + polished team logos, hydrate cache first
   useEffect(() => {
     mountedRef.current = true;
     let cancelled = false;
 
     const bootstrapMatches = async () => {
-      beinScheduleRef.current = [];
       const now = Date.now();
-      const [clearedFor2pm, clearedEpgFor2am] = await Promise.all([
-        clearTeamLogosAndMatchesIfPast2pm(now),
-        clearBeinEpgCacheIfPast2am(now),
-      ]);
+      const clearedFor2am = await clearTeamLogosAndMatchesIfPast2am(now);
       if (cancelled || !mountedRef.current) return;
 
       await hydrateCachedLogos('team');
       if (cancelled || !mountedRef.current) return;
+      setLogosHydrated(true);
 
-      if (!clearedFor2pm) {
+      if (!clearedFor2am) {
         const cached = await getCachedMatches();
         if (cancelled || !mountedRef.current) return;
-        if (cached && cached.matches.length > 0) {
-          const hydratedList =
-            sourceMode === 'bein_ar'
-              ? await applyBeinScheduleAndCache(cached.matches, clearedEpgFor2am, Date.now())
-              : cached.matches;
-          if (cancelled || !mountedRef.current) return;
-          matchesRef.current = hydratedList;
-          setMatches(hydratedList);
+        if (
+          cached &&
+          cached.sourceMode === 'bein_ar' &&
+          cached.matches.length > 0 &&
+          cached.matches.every((m) => Boolean(m.beinChannelNumber && m.beinChannelNumber >= 1 && m.beinChannelNumber <= 9))
+        ) {
+          setMatches(cached.matches);
           setNowMs(Date.now());
           setError(null);
           hasLoadedRef.current = true;
+          ensureLogosPolished(cached.matches);
           setLoading(false);
-          const logoUrls = collectMatchLogoUrls(hydratedList)
-            .map((u) => getMatchLogoUrl(u))
-            .filter((u): u is string => Boolean(u));
-          prefetchLogos(logoUrls, 'team');
           return;
         }
       }
 
       hasLoadedRef.current = false;
-      await loadMatches(false, clearedEpgFor2am);
+      await loadMatches(clearedFor2am);
     };
 
     void bootstrapMatches();
 
-    // Check 2:00 AM beIN EPG & 2:00 PM matches cutoffs whenever user returns to the app/tab
     const onVisibilityChange = () => {
       if (document.visibilityState !== 'visible') return;
       const now = Date.now();
-      void Promise.all([
-        clearTeamLogosAndMatchesIfPast2pm(now),
-        clearBeinEpgCacheIfPast2am(now),
-      ]).then(([clearedMatches, clearedEpg]) => {
-        if (!mountedRef.current) return;
-        if (clearedMatches) {
-          hasLoadedRef.current = false;
-          setMatches([]);
-          void loadMatches(false, clearedEpg);
-        } else if (clearedEpg && sourceMode === 'bein_ar') {
-          beinScheduleRef.current = [];
-          void loadMatches(true, true);
-        }
+      setNowMs(now);
+      void clearTeamLogosAndMatchesIfPast2am(now).then((cleared) => {
+        if (!mountedRef.current || !cleared) return;
+        logoAttemptedRef.current.clear();
+        setLogoSrcMap({});
+        setLogoStatusMap({});
+        hasLoadedRef.current = false;
+        setMatches([]);
+        void loadMatches(true);
       });
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -355,30 +240,31 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
         window.clearTimeout(kickoffTimerRef.current);
         kickoffTimerRef.current = null;
       }
-      if (dailyCutoffTimerRef.current) {
-        window.clearTimeout(dailyCutoffTimerRef.current);
-        dailyCutoffTimerRef.current = null;
+      if (endgameTimerRef.current) {
+        window.clearInterval(endgameTimerRef.current);
+        endgameTimerRef.current = null;
       }
       if (epgCutoffTimerRef.current) {
         window.clearTimeout(epgCutoffTimerRef.current);
         epgCutoffTimerRef.current = null;
       }
     };
-  }, [loadMatches, sourceMode, applyBeinScheduleAndCache]);
+  }, [loadMatches, ensureLogosPolished]);
 
-  // Schedule ONE exact refresh timer for the next upcoming match kickoff time (no blind 60s polling)
+  // Schedule ONE exact timer for the next match state transition:
+  // kickoff - 90s (turn red LIVE), kickoff + 95m (begin ESPN whistle checks), or stop cutoff (disappear)
   useEffect(() => {
     if (kickoffTimerRef.current) {
       window.clearTimeout(kickoffTimerRef.current);
       kickoffTimerRef.current = null;
     }
     if (!matches.length) return;
-    const delayMs = getNextMatchRefreshDelayMs(matches, Date.now());
+    const delayMs = getNextMatchRefreshDelayMs(matches, nowMs);
     if (delayMs === null) return;
     kickoffTimerRef.current = window.setTimeout(() => {
       kickoffTimerRef.current = null;
       if (mountedRef.current) {
-        void loadMatches(true);
+        setNowMs(Date.now());
       }
     }, delayMs);
     return () => {
@@ -387,42 +273,60 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
         kickoffTimerRef.current = null;
       }
     };
-  }, [matches, loadMatches]);
+  }, [matches, nowMs]);
 
-  // Schedule next local 2:00 PM matches/logos cleanup boundary while app stays open
+  // Real-time whistle detection ONLY while at least one live match is past minute 95
   useEffect(() => {
-    const now = Date.now();
-    const next2pm = getNextDaily2pmCutoffMs(now);
-    const delay = Math.min(2_147_483_647, Math.max(1_000, next2pm - now + 1_000));
-    dailyCutoffTimerRef.current = window.setTimeout(() => {
-      dailyCutoffTimerRef.current = null;
-      void clearTeamLogosAndMatchesIfPast2pm(Date.now()).then((cleared) => {
-        if (cleared && mountedRef.current) {
-          hasLoadedRef.current = false;
-          setMatches([]);
-          void loadMatches(false);
-        }
-      });
-    }, delay);
+    if (endgameTimerRef.current) {
+      window.clearInterval(endgameTimerRef.current);
+      endgameTimerRef.current = null;
+    }
+    if (!hasMatchInEndgameWindow(matches, nowMs)) return;
+
+    const checkWhistle = () => {
+      if (!mountedRef.current || document.visibilityState !== 'visible') return;
+      void fetchMatchStatuses()
+        .then((res) => {
+          if (!mountedRef.current || !res.statuses || !res.statuses.length) return;
+          setMatches((prev) => {
+            const updated = applyEspnStatusesToMatches(prev, res.statuses);
+            if (updated.changed) {
+              void saveCachedMatchesDaily(updated.matches, 'bein_ar', Date.now());
+            }
+            return updated.matches;
+          });
+          setNowMs(Date.now());
+        })
+        .catch(() => {
+          // Non-fatal: hard stopEpochMs fallback automatically hides ended matches
+        });
+    };
+
+    checkWhistle();
+    endgameTimerRef.current = window.setInterval(checkWhistle, ENDGAME_POLL_INTERVAL_MS);
     return () => {
-      if (dailyCutoffTimerRef.current) {
-        window.clearTimeout(dailyCutoffTimerRef.current);
-        dailyCutoffTimerRef.current = null;
+      if (endgameTimerRef.current) {
+        window.clearInterval(endgameTimerRef.current);
+        endgameTimerRef.current = null;
       }
     };
-  }, [nowMs, loadMatches]);
+  }, [matches, nowMs]);
 
-  // Schedule next local 2:00 AM beIN EPG cache expiry & renewal boundary while app stays open
+  // Schedule next local 02:00 AM purge & refresh boundary while app stays open
   useEffect(() => {
     const now = Date.now();
     const next2am = getNextDaily2amCutoffMs(now);
     const delay = Math.min(2_147_483_647, Math.max(1_000, next2am - now + 1_000));
     epgCutoffTimerRef.current = window.setTimeout(() => {
       epgCutoffTimerRef.current = null;
-      void clearBeinEpgCacheIfPast2am(Date.now()).then((cleared) => {
-        if (cleared && mountedRef.current && sourceMode === 'bein_ar') {
-          beinScheduleRef.current = [];
-          void loadMatches(true, true);
+      void clearTeamLogosAndMatchesIfPast2am(Date.now()).then((cleared) => {
+        if (cleared && mountedRef.current) {
+          logoAttemptedRef.current.clear();
+          setLogoSrcMap({});
+          setLogoStatusMap({});
+          hasLoadedRef.current = false;
+          setMatches([]);
+          void loadMatches(true);
         }
       });
     }, delay);
@@ -432,148 +336,92 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
         epgCutoffTimerRef.current = null;
       }
     };
-  }, [nowMs, sourceMode, loadMatches]);
-
-  // Do not steal D-pad focus from the sidebar when matches finish loading;
-  // user presses Right to enter the Matches tab (1:1 Android TV behavior).
-
-  const launchDefaultMatch = useCallback(
-    async (match: SportMatch) => {
-      try {
-        const res = await resolveMatchStreams({
-          watchUrl: match.watchUrl,
-          externalMatchId: match.externalMatchId,
-          matchCardId: match.id,
-        });
-        if (!mountedRef.current) {
-          void destroyMatchSession(res.sessionId);
-          return;
-        }
-        if (res.servers.length > 0) {
-          setActivePlayback({
-            match,
-            sessionId: res.sessionId,
-            servers: res.servers,
-            initialServerIndex: 0,
-            embedUrl: res.embedUrl,
-            embedReferer: res.embedReferer,
-          });
-        } else if (res.embedUrl) {
-          setActivePlayback({
-            match,
-            servers: [],
-            initialServerIndex: 0,
-            embedUrl: res.embedUrl,
-            embedReferer: res.embedReferer,
-          });
-        } else {
-          onNotify(res.errorMessage || 'No stream available');
-        }
-      } catch (err) {
-        onNotify(err instanceof Error ? err.message : 'Connection failed');
-      }
-    },
-    [onNotify]
-  );
+  }, [nowMs, loadMatches]);
 
   const handleOpenMatch = useCallback(
     async (match: SportMatch) => {
       if (resolvingId) return;
       rememberFocus('matches', `match:${match.id}`);
+      const chNum =
+        match.beinChannelNumber && match.beinChannelNumber >= 1 && match.beinChannelNumber <= 9
+          ? match.beinChannelNumber
+          : 0;
+      if (!chNum) {
+        onNotify('Channel unavailable for this match.');
+        return;
+      }
+      const beinCatIds = getEffectiveBeinCategoryIds(settings);
+      if (beinCatIds.length === 0) {
+        onNotify('Select your beIN SPORTS category in Settings > Match source.');
+        return;
+      }
+
       setResolvingId(match.id);
       try {
-        if (settings.matchSourceMode === 'bein_ar' && settings.beinFavoriteCategoryId) {
-          try {
-            let chNum: number | null =
-              match.beinChannelNumber && match.beinChannelNumber >= 1 && match.beinChannelNumber <= 9
-                ? match.beinChannelNumber
-                : null;
-            if (!chNum) {
-              let scheduleEntries = beinScheduleRef.current;
-              if (!scheduleEntries.length) {
-                const cachedEpg = await getCachedBeinEpg();
-                if (cachedEpg && cachedEpg.entries.length > 0) {
-                  scheduleEntries = cachedEpg.entries;
-                  beinScheduleRef.current = scheduleEntries;
-                } else {
-                  const scheduleData = await fetchBeinSchedule(false);
-                  scheduleEntries = scheduleData.entries || [];
-                  beinScheduleRef.current = scheduleEntries;
-                }
-              }
-              chNum = findBeinChannelInSchedule(match, scheduleEntries);
-            }
-            if (chNum && chNum >= 1 && chNum <= 9) {
-              const target = await resolveBeinChannelTarget({
-                selectedCategoryId: settings.beinFavoriteCategoryId,
-                channelNumber: chNum,
-                favoriteCategories,
-                portals,
-              });
-              if (target && mountedRef.current) {
-                onPlayStalkerChannel(target.portal, target.item, target.playlist);
-                return;
-              }
-            }
-          } catch {
-            // Fall back seamlessly to default match source
-          }
+        const servers = await resolveBeinServersForChannel({
+          selectedCategoryIds: beinCatIds,
+          channelNumber: chNum,
+          favoriteCategories,
+          portals,
+        });
+        if (!mountedRef.current) return;
+        if (servers.length === 1) {
+          const s = servers[0];
+          onPlayStalkerChannel(s.portal, s.item, s.playlist);
+          return;
         }
-        await launchDefaultMatch(match);
+        if (servers.length > 1) {
+          setServerPicker({ matchId: match.id, channelNumber: chNum, servers });
+          return;
+        }
+        onNotify(`beIN SPORTS ${chNum} was not found in your selected categories.`);
+      } catch {
+        onNotify(`Unable to load beIN SPORTS ${chNum}.`);
       } finally {
         if (mountedRef.current) setResolvingId(null);
       }
     },
-    [
-      resolvingId,
-      settings.matchSourceMode,
-      settings.beinFavoriteCategoryId,
-      favoriteCategories,
-      portals,
-      onPlayStalkerChannel,
-      launchDefaultMatch,
-    ]
+    [resolvingId, settings, favoriteCategories, portals, onPlayStalkerChannel, onNotify]
   );
 
+  // Hide any match that has ended (ESPN whistle or safety stop cutoff) or lacks either resolved logo
   const visibleMatches = useMemo(() => {
-    if (sourceMode === 'bein_ar' && settings.hideUnmatchedBeinMatches) {
-      return matches.filter(
-        (m) => Boolean(m.beinChannelNumber && m.beinChannelNumber >= 1 && m.beinChannelNumber <= 9)
-      );
-    }
-    return matches;
-  }, [matches, sourceMode, settings.hideUnmatchedBeinMatches]);
-
-  const closePlayer = useCallback(() => {
-    const returnId = activePlayback?.match.id;
-    setActivePlayback(null);
-    waitAndFocus({
-      focusKey: returnId ? `match:${returnId}` : recallFocus('matches'),
-      selector: 'main [data-focus-default="true"]',
+    if (!logosHydrated) return [];
+    return matches.filter((m) => {
+      if (isMatchEndedOrExpired(m, nowMs)) return false;
+      const hRaw = (m.homeLogo || '').trim();
+      const aRaw = (m.awayLogo || '').trim();
+      if (!hRaw || !aRaw) return false;
+      const hStatus = logoStatusMap[hRaw];
+      const aStatus = logoStatusMap[aRaw];
+      return hStatus === 'ready' && aStatus === 'ready' && Boolean(logoSrcMap[hRaw]) && Boolean(logoSrcMap[aRaw]);
     });
-  }, [activePlayback]);
+  }, [matches, logoStatusMap, logoSrcMap, logosHydrated, nowMs]);
+
+  const anyLogosStillLoading = useMemo(() => {
+    if (!matches.length) return false;
+    return matches.some((m) => {
+      if (isMatchEndedOrExpired(m, nowMs)) return false;
+      const hRaw = (m.homeLogo || '').trim();
+      const aRaw = (m.awayLogo || '').trim();
+      if (!hRaw || !aRaw) return false;
+      const hs = logoStatusMap[hRaw];
+      const as = logoStatusMap[aRaw];
+      return !hs || hs === 'loading' || !as || as === 'loading';
+    });
+  }, [matches, logoStatusMap, nowMs]);
 
   return (
     <div className="flex h-full flex-col overflow-hidden px-[0.75rem] pt-[0.875rem]">
-      {/* 1:1 Android Top Bar (minHeight 46dp = 2.875rem, Refresh 46dp = 2.875rem) */}
+      {/* 1:1 Android Top Bar (minHeight 46dp = 2.875rem) — automatic live/endgame lifecycle, no manual refresh button needed */}
       <div className="mb-[0.375rem] flex min-h-[2.875rem] shrink-0 items-center justify-between px-[0.375rem]">
         <h1 className="font-display text-[1.125rem] font-bold tracking-tight text-[#F4F1EA]">
           Matches
         </h1>
-        <button
-          type="button"
-          data-focusable="true"
-          data-focus-scale="none"
-          onClick={() => void loadMatches(true, true)}
-          aria-label="Refresh"
-          className="zen-add-square flex h-[2.875rem] w-[2.875rem] shrink-0 items-center justify-center text-[#D4AF37]"
-        >
-          <ZenRefreshIcon className={`h-[1.375rem] w-[1.375rem] ${refreshing ? 'animate-spin' : ''}`} />
-        </button>
       </div>
 
       <div className="zen-scroll min-h-0 flex-1 px-[0.375rem] pb-[1.5rem] pt-[0.375rem]">
-        {loading ? (
+        {loading || (visibleMatches.length === 0 && anyLogosStillLoading && !error) ? (
           <ZenMatchesLoading />
         ) : error ? (
           <div className="flex h-full min-h-[16rem] flex-col items-center justify-center p-[1.5rem] text-center">
@@ -586,7 +434,7 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
               data-focusable="true"
               data-focus-default="true"
               data-focus-scale="none"
-              onClick={() => void loadMatches(false)}
+              onClick={() => void loadMatches(true)}
               className="zen-btn-primary mt-[1rem] flex h-[2.625rem] items-center px-[1.25rem] text-[0.875rem] font-bold"
             >
               <ZenRefreshIcon className="mr-[0.5rem] h-[1.125rem] w-[1.125rem]" />
@@ -599,30 +447,24 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
               <ZenMatchesIcon className="h-[2.375rem] w-[2.375rem]" />
             </div>
             <p className="font-display mt-[1rem] text-[1rem] font-bold text-[#F4F1EA]">
-              {sourceMode === 'bein_ar' && settings.hideUnmatchedBeinMatches && matches.length > 0
-                ? 'No beIN matched games today'
-                : 'No matches today'}
+              No matches today
             </p>
             <p className="mt-[0.375rem] text-[0.8125rem] text-[#9E9B93]">
-              {sourceMode === 'bein_ar' && settings.hideUnmatchedBeinMatches && matches.length > 0
-                ? 'Turn off "Hide unmatched matches" in Settings to view all games.'
-                : 'Check back closer to kickoff for live streams.'}
+              Check back closer to kickoff for live beIN SPORTS games.
             </p>
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-[0.625rem]">
             {visibleMatches.map((match, idx) => {
               const live = isMatchLiveNow(match, nowMs);
-              const ended = match.status === 'finished';
-              const hasScore = match.homeScore != null && match.awayScore != null;
-              const finalScore = hasScore ? `${match.homeScore} - ${match.awayScore}` : '';
+              const localKickoff = formatMatchLocalTime(match);
               const isResolving = resolvingId === match.id;
+              const homeSrc = logoSrcMap[match.homeLogo];
+              const awaySrc = logoSrcMap[match.awayLogo];
 
               const cardClass = live
                 ? 'border-2 border-[#E54856]/70 bg-gradient-to-br from-[#541923] to-[#300E14]'
-                : ended
-                  ? 'border border-[#2C2C32] bg-gradient-to-br from-[#1A1A1E] to-[#121215]'
-                  : 'border-[1.5px] border-[#D4AF37]/55 bg-gradient-to-br from-[#423514] to-[#28200C]';
+                : 'border-[1.5px] border-[#D4AF37]/55 bg-gradient-to-br from-[#423514] to-[#28200C]';
 
               return (
                 <button
@@ -632,60 +474,59 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
                   data-focus-key={`match:${match.id}`}
                   data-focus-default={idx === 0 ? 'true' : undefined}
                   data-focus-scale="none"
-                  data-card-variant={live ? 'live' : ended ? 'ended' : 'upcoming'}
+                  data-card-variant={live ? 'live' : 'upcoming'}
                   aria-label={`${match.homeName} vs ${match.awayName}`}
                   onClick={() => {
                     if (live) {
                       void handleOpenMatch(match);
-                    } else if (ended) {
-                      onNotify('FT');
                     } else {
-                      onNotify(match.localTimeText || 'TBD');
+                      onNotify(localKickoff);
                     }
                   }}
-                  className={`relative flex min-h-[6.75rem] w-full items-center justify-between rounded-[0.875rem] px-[0.625rem] py-[0.625rem] text-center transition-colors ${cardClass}`}
+                  className={`relative flex min-h-[8.5rem] w-full items-center justify-between rounded-[0.875rem] px-[0.625rem] py-[0.625rem] text-center transition-colors ${cardClass}`}
                 >
-                  <TeamLogoSlot logoUrl={match.homeLogo} teamName={match.homeName} ended={ended} />
+                  <div className="flex min-w-0 flex-1 items-center justify-center overflow-hidden">
+                    <img
+                      src={homeSrc}
+                      alt={match.homeName}
+                      onError={() =>
+                        setLogoStatusMap((prev) => ({ ...prev, [match.homeLogo]: 'failed' }))
+                      }
+                      draggable={false}
+                      className="h-[6rem] w-[6rem] select-none object-contain p-[0.25rem] opacity-100"
+                    />
+                  </div>
 
-                  <div className="flex w-[3.75rem] shrink-0 flex-col items-center justify-center">
+                  <div className="flex w-[4rem] shrink-0 flex-col items-center justify-center">
                     {isResolving ? (
                       <ZenMatchesIcon className="zen-matches-ball-spin h-[1.75rem] w-[1.75rem] text-[#D4AF37]" />
                     ) : live ? (
-                      <span className="text-[1.1875rem] font-bold tracking-[0.04em] text-[#F4F1EA]">
+                      <span className="text-[1.25rem] font-bold tracking-[0.04em] text-[#F4F1EA]">
                         VS
                       </span>
-                    ) : ended ? (
-                      <>
-                        <span className="text-[1.1875rem] font-bold tabular-nums text-[#9E9B93]">
-                          {hasScore ? finalScore : 'FT'}
-                        </span>
-                        {hasScore && (
-                          <span className="mt-[0.125rem] text-[0.75rem] font-bold text-[#9E9B93]/75">
-                            FT
-                          </span>
-                        )}
-                      </>
                     ) : (
                       <>
-                        <span className="text-[1.1875rem] font-bold tracking-[0.04em] text-[#F4F1EA]">
+                        <span className="text-[0.84375rem] font-bold tracking-[0.04em] text-[#D4AF37]">
                           VS
                         </span>
-                        <span className="mt-[0.25rem] text-[1rem] font-bold tabular-nums text-[#F4F1EA]">
-                          {match.localTimeText || 'TBD'}
+                        <span className="mt-[0.125rem] text-[1rem] font-bold tabular-nums text-[#F4F1EA]">
+                          {localKickoff}
                         </span>
                       </>
                     )}
-                    {settings.matchSourceMode === 'bein_ar' &&
-                      match.beinChannelNumber &&
-                      match.beinChannelNumber >= 1 &&
-                      match.beinChannelNumber <= 9 && (
-                        <span className="mt-[0.25rem] text-[0.6875rem] font-bold tracking-wide text-[#D4AF37]">
-                          beIN {match.beinChannelNumber}
-                        </span>
-                      )}
                   </div>
 
-                  <TeamLogoSlot logoUrl={match.awayLogo} teamName={match.awayName} ended={ended} />
+                  <div className="flex min-w-0 flex-1 items-center justify-center overflow-hidden">
+                    <img
+                      src={awaySrc}
+                      alt={match.awayName}
+                      onError={() =>
+                        setLogoStatusMap((prev) => ({ ...prev, [match.awayLogo]: 'failed' }))
+                      }
+                      draggable={false}
+                      className="h-[6rem] w-[6rem] select-none object-contain p-[0.25rem] opacity-100"
+                    />
+                  </div>
                 </button>
               );
             })}
@@ -693,17 +534,23 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
         )}
       </div>
 
-      {activePlayback && (
-        <MatchPlayerModal
-          match={activePlayback.match}
-          sessionId={activePlayback.sessionId}
-          servers={activePlayback.servers}
-          initialServerIndex={activePlayback.initialServerIndex}
-          embedUrl={activePlayback.embedUrl}
-          embedReferer={activePlayback.embedReferer}
-          onClose={closePlayer}
-        />
-      )}
+      <MatchServerPickerModal
+        open={Boolean(serverPicker)}
+        channelNumber={serverPicker?.channelNumber ?? null}
+        servers={serverPicker?.servers ?? []}
+        onSelect={(server) => {
+          setServerPicker(null);
+          onPlayStalkerChannel(server.portal, server.item, server.playlist);
+        }}
+        onClose={() => {
+          const returnId = serverPicker?.matchId;
+          setServerPicker(null);
+          waitAndFocus({
+            focusKey: returnId ? `match:${returnId}` : recallFocus('matches'),
+            selector: 'main [data-focus-default="true"]',
+          });
+        }}
+      />
     </div>
   );
 };

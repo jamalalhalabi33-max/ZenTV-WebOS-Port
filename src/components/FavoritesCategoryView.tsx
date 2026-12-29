@@ -11,6 +11,7 @@ import { filterOut4kAnd8k } from '../lib/channelFilter';
 import { recallFocus, rememberFocus, waitAndFocus } from '../lib/dpad';
 import { resolveFavoriteColorPreset } from '../lib/favoritePalette';
 import { fetchAllCategoryItems } from '../lib/fetchAllCategoryItems';
+import { StalkerFastCatalog } from '../lib/stalkerFastCatalog';
 import {
   getCachedList,
   getCachedListSync,
@@ -32,6 +33,7 @@ interface FavoritesCategoryViewProps {
   onUpdatePortal: (portal: StalkerPortal) => void;
   onPlayItem: (item: StalkerMediaItem, playlist: StalkerMediaItem[]) => void;
   onToggleFavorite: (portal: StalkerPortal, item: StalkerMediaItem) => void;
+  onNotify?: (msg: string) => void;
   onBackToFavorites: () => void;
 }
 
@@ -100,22 +102,30 @@ const FavCatPosterCard: React.FC<{
       data-focus-default={isDefault ? 'true' : undefined}
       data-card-variant={isFav ? 'gold' : undefined}
       {...handlers}
-      className={`relative flex h-[15.5rem] w-full flex-col items-center rounded-[1.25rem] border px-[0.5rem] pb-[0.625rem] pt-[0.5rem] text-center ${
+      className={`relative block h-[15.5rem] w-full overflow-hidden rounded-[1.25rem] border p-0 text-center ${
         isFav ? 'border-[#5C4A21] bg-[#1E1E1E]' : 'border-[#2C2C2C] bg-[#1E1E1E]'
       }`}
     >
-      <div className="zen-logo-vignette flex h-[10.875rem] w-full shrink-0 items-center justify-center overflow-hidden p-[0.125rem]">
-        <MediaImage src={imgUrl} alt={item.name} mediaType={mediaType} fit="contain" cacheScope="channel" />
+      <div className="absolute bottom-0 left-0 right-0 top-0">
+        <MediaImage src={imgUrl} alt={item.name} mediaType={mediaType} fit="cover" cacheScope="poster" />
       </div>
-      <div className="mt-[0.5rem] flex w-full flex-1 flex-col justify-center px-[0.25rem]">
-        <div className="font-arabic line-clamp-2 text-center text-[0.8125rem] font-bold leading-[1.12] text-[#F4F1EA]">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute bottom-0 left-0 right-0 h-[6.75rem]"
+        style={{
+          background:
+            'linear-gradient(to top, rgba(0, 0, 0, 0.94) 0%, rgba(0, 0, 0, 0.6) 50%, rgba(0, 0, 0, 0) 100%)',
+        }}
+      />
+      <div className="pointer-events-none absolute bottom-0 left-0 right-0 px-[0.625rem] pb-[0.75rem] pt-[0.5rem]">
+        <div className="font-arabic line-clamp-2 text-center text-[0.8125rem] font-bold leading-[1.15] text-[#F4F1EA]">
           {item.name}
         </div>
       </div>
       {isFav && (
         <span
           aria-hidden="true"
-          className="absolute right-[0.625rem] top-[0.625rem] flex h-[1.375rem] w-[1.375rem] items-center justify-center rounded-[0.375rem] border border-[#D4AF37] bg-[#262215]"
+          className="absolute right-[0.625rem] top-[0.625rem] flex h-[1.375rem] w-[1.375rem] items-center justify-center rounded-[0.375rem] border border-[#D4AF37] bg-[#262215]/95"
         >
           <ZenStarFilledIcon className="h-[0.875rem] w-[0.875rem] text-[#D4AF37]" />
         </span>
@@ -132,6 +142,7 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
   onUpdatePortal,
   onPlayItem,
   onToggleFavorite,
+  onNotify,
   onBackToFavorites,
 }) => {
   const initialCache = useMemo(() => {
@@ -199,6 +210,14 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
       setError(null);
       let focusedFirst = false;
 
+      const catalog = new StalkerFastCatalog({
+        contextKey: `fav:${favCategory.id}`,
+        portalId: portal.id,
+        mediaType: favCategory.mediaType,
+        categoryId: favCategory.categoryId,
+        isAllCategory: !favCategory.categoryId || favCategory.categoryId === '*' || favCategory.categoryId === '0',
+      });
+
       try {
         const result = await fetchAllCategoryItems({
           portal,
@@ -206,17 +225,19 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
           categoryId: favCategory.categoryId,
           search: trimmedSearch,
           forceRefresh,
+          catalog,
           isCancelled: () => myReq !== reqIdRef.current,
-          onProgress: (partial, partialTotal, latestPortal) => {
+          onProgress: (info) => {
             if (myReq !== reqIdRef.current) return;
-            setItems(partial);
-            setTotalItems(partialTotal);
-            if (!focusedFirst && partial.length > 0) {
+            const snapshot = catalog.getAllItems().slice();
+            setItems(snapshot);
+            setTotalItems(info.totalItems);
+            if (!focusedFirst && snapshot.length > 0) {
               focusedFirst = true;
               waitAndFocus({ focusKey: recallFocus(scopeKey), selector: '[data-focus-default="true"]' });
             }
-            if (latestPortal.lastToken !== portal.lastToken || latestPortal.endpointUrl !== portal.endpointUrl) {
-              onUpdatePortal(latestPortal);
+            if (info.portal.lastToken !== portal.lastToken || info.portal.endpointUrl !== portal.endpointUrl) {
+              onUpdatePortal(info.portal);
             }
           },
         });
@@ -396,17 +417,26 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
             getItemKey={(item) => `${item.id}_${item.cmd}`}
             getFocusKey={(item) => `favcat-item:${item.id}:${item.seriesNumber || 0}`}
             initialFocusKey={recallFocus(scopeKey)}
-            renderItem={(item, idx) => (
-              <FavCatChannelCard
-                item={item}
-                imgUrl={getProxiedImageUrl(item.logoUrl, portal, 'logo')}
-                isFav={favItemKeys.has(`${item.mediaType}|${item.id}`)}
-                focusKey={`favcat-item:${item.id}:${item.seriesNumber || 0}`}
-                isDefault={idx === 0}
-                onOpen={() => handleActivate(item, visibleItems)}
-                onLongPress={() => onToggleFavorite(portal, item)}
-              />
-            )}
+            renderItem={(item, idx) => {
+              const isStandalone = favItemKeys.has(`${item.mediaType}|${item.id}`);
+              return (
+                <FavCatChannelCard
+                  item={item}
+                  imgUrl={getProxiedImageUrl(item.logoUrl, portal, 'logo')}
+                  isFav={true}
+                  focusKey={`favcat-item:${item.id}:${item.seriesNumber || 0}`}
+                  isDefault={idx === 0}
+                  onOpen={() => handleActivate(item, visibleItems)}
+                  onLongPress={() => {
+                    if (isStandalone) {
+                      onToggleFavorite(portal, item);
+                    } else {
+                      onNotify?.(`Already in Favorites (${favCategory.title})`);
+                    }
+                  }}
+                />
+              );
+            }}
           />
         ) : (
           <VirtualGrid
@@ -419,18 +449,27 @@ export const FavoritesCategoryView: React.FC<FavoritesCategoryViewProps> = ({
             getFocusKey={(item) => `favcat-item:${item.id}:${item.seriesNumber || 0}`}
             initialFocusKey={recallFocus(scopeKey)}
             overscanRows={2}
-            renderItem={(item, idx) => (
-              <FavCatPosterCard
-                item={item}
-                mediaType={favCategory.mediaType}
-                imgUrl={getProxiedImageUrl(item.logoUrl, portal, 'poster')}
-                isFav={favItemKeys.has(`${item.mediaType}|${item.id}`)}
-                focusKey={`favcat-item:${item.id}:${item.seriesNumber || 0}`}
-                isDefault={idx === 0}
-                onOpen={() => handleActivate(item, visibleItems)}
-                onLongPress={() => onToggleFavorite(portal, item)}
-              />
-            )}
+            renderItem={(item, idx) => {
+              const isStandalone = favItemKeys.has(`${item.mediaType}|${item.id}`);
+              return (
+                <FavCatPosterCard
+                  item={item}
+                  mediaType={favCategory.mediaType}
+                  imgUrl={getProxiedImageUrl(item.logoUrl, portal, 'poster')}
+                  isFav={true}
+                  focusKey={`favcat-item:${item.id}:${item.seriesNumber || 0}`}
+                  isDefault={idx === 0}
+                  onOpen={() => handleActivate(item, visibleItems)}
+                  onLongPress={() => {
+                    if (isStandalone) {
+                      onToggleFavorite(portal, item);
+                    } else {
+                      onNotify?.(`Already in Favorites (${favCategory.title})`);
+                    }
+                  }}
+                />
+              );
+            }}
           />
         )}
       </div>

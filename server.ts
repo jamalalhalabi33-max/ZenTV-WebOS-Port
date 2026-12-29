@@ -19,6 +19,8 @@ import {
   handleIndexPlaylist,
   handleMediaProxy,
   handleSubPlaylist,
+  handleTranscodePlaylist,
+  handleTranscodeSegment,
 } from './server/stalkerhekProxy.ts';
 import {
   createVodSession,
@@ -34,17 +36,14 @@ import { inferVodMediaPath } from './server/vodHelpers.ts';
 import { handleFastStalkerImageProxy } from './server/imageCache.ts';
 import {
   destroyMatchSession,
-  fetchTodayMatches,
   handleMatchImageProxy,
   handleMatchIndexPlaylist,
   handleMatchSegmentProxy,
   handleMatchSubPlaylist,
   resolveMatchStreams,
 } from './server/matchesEngine.ts';
-import {
-  annotateMatchesWithBeinSchedule,
-  getBeinSchedule,
-} from './server/beinSchedule.ts';
+import { getBeinSchedule } from './server/beinSchedule.ts';
+import { fetchDirectBeinTodayMatches, fetchLiveMatchStatuses } from './server/directBeinMatches.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -183,8 +182,9 @@ app.post('/api/stalker/resolve', async (req, res) => {
         cachedUpstreamUrl,
       });
 
-      const playPath =
-        session.streamKind === 'hls'
+      const playPath = session.transcodeActive
+        ? `/api/stalkerhek/live/${session.id}/transcode/index.m3u8`
+        : session.streamKind === 'hls'
           ? `/api/stalkerhek/live/${session.id}/index.m3u8`
           : session.streamKind === 'file'
             ? `/api/stalkerhek/live/${session.id}/stream.mp4`
@@ -198,6 +198,9 @@ app.post('/api/stalker/resolve', async (req, res) => {
         usedStalkerhek: stalkerhekEnabled,
         usedHlsMode: hlsMode,
         hlsStrategy: session.hlsStrategy,
+        useNativePlayer: Boolean(session.useNativePlayer),
+        videoCodec: session.videoCodec ?? null,
+        audioCodec: session.audioCodec ?? null,
         portalToken: session.portal.lastToken,
       });
       return;
@@ -233,6 +236,8 @@ app.get('/api/stalkerhek/live/:sessionId/sub', handleSubPlaylist);
 app.get('/api/stalkerhek/live/:sessionId/seg', (req, res) => handleMediaProxy(req, res, false));
 app.get('/api/stalkerhek/live/:sessionId/stream.ts', (req, res) => handleMediaProxy(req, res, true));
 app.get('/api/stalkerhek/live/:sessionId/stream.mp4', (req, res) => handleMediaProxy(req, res, true));
+app.get('/api/stalkerhek/live/:sessionId/transcode/index.m3u8', handleTranscodePlaylist);
+app.get('/api/stalkerhek/live/:sessionId/transcode/:seg', handleTranscodeSegment);
 app.delete('/api/stalkerhek/session/:sessionId', (req, res) => {
   const removed = destroyStalkerHekSession(String(req.params.sessionId || ''));
   res.json({ ok: removed });
@@ -324,19 +329,25 @@ app.delete('/api/vod/session/:sessionId', (req, res) => {
 // High-speed cached image proxy for portal posters & logos (LRU RAM cache, ETag, WebP, CDN downscaling)
 app.get('/api/stalker/image', handleFastStalkerImageProxy);
 
-// Matches API & Referer/Origin HLS Proxy Routes (ZenTV fabor-tv.to/fabor5/ source)
+// Matches API (Direct beIN SPORTS 1-9 Opta API + ESPN verification + football-logos.cc crests)
 app.get('/api/matches', async (req, res) => {
   try {
-    const mode = String(req.query.mode || '');
-    const data = await fetchTodayMatches();
-    const matches =
-      mode === 'bein_ar'
-        ? await annotateMatchesWithBeinSchedule(data.matches)
-        : data.matches;
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const data = await fetchDirectBeinTodayMatches(refresh);
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ matches, fetchedAt: data.fetchedAt });
+    res.json({ matches: data.matches, fetchedAt: data.fetchedAt });
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to load matches.' });
+  }
+});
+
+app.get('/api/matches/status', async (_req, res) => {
+  try {
+    const data = await fetchLiveMatchStatuses();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(data);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to load match statuses.' });
   }
 });
 

@@ -176,9 +176,20 @@ export interface AppSettings {
   hlsModeEnabled: boolean;
   matchSourceMode: MatchSourceMode;
   beinFavoriteCategoryId: string;
+  beinFavoriteCategoryIds?: string[];
   beinFavoriteCategoryName: string;
   hideUnmatchedBeinMatches: boolean;
   starterTab: StarterTab;
+}
+
+export interface ResolvedBeinServer {
+  id: string;
+  label: string;
+  categoryId: string;
+  categoryTitle: string;
+  portal: StalkerPortal;
+  item: StalkerMediaItem;
+  playlist: StalkerMediaItem[];
 }
 
 export interface ResolvedStreamInfo {
@@ -191,6 +202,9 @@ export interface ResolvedStreamInfo {
   usedStalkerhek: boolean;
   usedHlsMode: boolean;
   hlsStrategy?: string;
+  useNativePlayer?: boolean;
+  videoCodec?: string | null;
+  audioCodec?: string | null;
   headers?: Record<string, string>;
   portalToken?: string;
 }
@@ -208,12 +222,23 @@ export interface SportMatch {
   awayScore?: string | null;
   rawTimeText: string;
   startEpochMs: number;
+  stopEpochMs?: number;
   localTimeText: string;
   status: MatchStatus;
   watchUrl: string;
   channelLabel?: string;
   beinChannelNumber?: number | null;
   leagueName?: string;
+}
+
+export interface MatchLiveStatusSnapshot {
+  homeName: string;
+  awayName: string;
+  kickoffMs: number;
+  state: 'pre' | 'in' | 'post' | string;
+  isFinished: boolean;
+  homeScore?: string | null;
+  awayScore?: string | null;
 }
 
 export interface BeinScheduleEntry {

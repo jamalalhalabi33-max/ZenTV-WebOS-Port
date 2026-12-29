@@ -1,4 +1,8 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, type ChildProcess } from 'node:child_process';
 import type { Request, Response } from 'express';
 import { Readable } from 'node:stream';
 import type { StalkerMediaType, StalkerPortal } from '../src/types.ts';
@@ -15,8 +19,23 @@ import {
   rewriteHttpsToHttp,
   shouldFallbackHttpsToHttp,
 } from '../src/lib/stalkerCompat.ts';
+import { parseTsStreamCodecs, type TsCodecInfo } from '../src/lib/tsCodecSniff.ts';
 
 const httpsFallbackCache = createHttpsToHttpCache();
+
+let cachedFfmpegAvailable: boolean | null = null;
+function isFfmpegAvailable(): boolean {
+  if (cachedFfmpegAvailable !== null) return cachedFfmpegAvailable;
+  const dirs = ['/usr/bin', '/usr/local/bin', '/bin'];
+  for (const d of dirs) {
+    if (fs.existsSync(path.join(d, 'ffmpeg'))) {
+      cachedFfmpegAvailable = true;
+      return true;
+    }
+  }
+  cachedFfmpegAvailable = false;
+  return false;
+}
 
 export interface StalkerHekSession {
   id: string;
@@ -37,6 +56,12 @@ export interface StalkerHekSession {
   lastLinkRefreshedAt: number;
   refreshPromise?: Promise<boolean>;
   watchdogTimer?: NodeJS.Timeout;
+  videoCodec?: string | null;
+  audioCodec?: string | null;
+  useNativePlayer?: boolean;
+  transcodeDir?: string;
+  transcodeProcess?: ChildProcess;
+  transcodeActive?: boolean;
   createdAt: number;
 }
 
@@ -83,11 +108,33 @@ export function applyFreshTokenParams(targetUrl: string, freshUrl: string): stri
   }
 }
 
+function cleanupTranscodeResources(session: StalkerHekSession): void {
+  if (session.transcodeProcess) {
+    try {
+      session.transcodeProcess.kill('SIGKILL');
+    } catch {
+      // Process already exited
+    }
+    session.transcodeProcess = undefined;
+  }
+  session.transcodeActive = false;
+  if (session.transcodeDir) {
+    const dir = session.transcodeDir;
+    session.transcodeDir = undefined;
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
+
 function cleanupExpiredSessions() {
   const now = Date.now();
   for (const [id, session] of sessions.entries()) {
     if (now - session.lastActivityAt > SESSION_TTL_MS) {
       if (session.watchdogTimer) clearInterval(session.watchdogTimer);
+      cleanupTranscodeResources(session);
       sessions.delete(id);
     }
   }
@@ -794,6 +841,35 @@ export async function createStalkerHekSession(params: {
   }
 
   sessions.set(id, session);
+
+  // Fast PMT/audio-layer probe for live streams: catches HEVC/MP2/AC-3/MPEG-2 streams
+  // that stall hls.js MSE forever and transparently transcodes via ffmpeg when available.
+  if (params.mediaType === 'itv' && (resolved.streamKind === 'hls' || resolved.streamKind === 'mpegts')) {
+    try {
+      const codecInfo = await probeLiveStreamCodecs(session);
+      if (codecInfo) {
+        session.videoCodec = codecInfo.videoCodec;
+        session.audioCodec = codecInfo.audioCodec;
+        if (codecInfo.needsBrowserTranscode) {
+          if (isFfmpegAvailable()) {
+            const ok = await startFfmpegLiveTranscode(session, codecInfo);
+            if (ok) {
+              session.streamKind = 'hls';
+              session.hlsStrategy = codecInfo.needsVideoTranscode ? 'ffmpeg-av-transcode' : 'ffmpeg-audio-remux';
+              session.useNativePlayer = false;
+            } else {
+              session.useNativePlayer = true;
+            }
+          } else {
+            session.useNativePlayer = true;
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: fall through to standard proxy path
+    }
+  }
+
   return session;
 }
 
@@ -805,6 +881,7 @@ export function destroyStalkerHekSession(id: string): boolean {
   const session = sessions.get(id);
   if (!session) return false;
   if (session.watchdogTimer) clearInterval(session.watchdogTimer);
+  cleanupTranscodeResources(session);
   sessions.delete(id);
   return true;
 }
@@ -1108,4 +1185,307 @@ export async function handleMediaProxy(req: Request, res: Response, forceSession
       res.status(502).send(err instanceof Error ? err.message : 'Media proxy error');
     }
   }
+}
+
+const MAX_CODEC_PROBE_BYTES = 131_072; // 128 KB is plenty for PAT + PMT + first audio PES frame
+
+async function readFirstBytes(
+  response: globalThis.Response,
+  maxBytes: number,
+  timeoutMs = 2_800
+): Promise<Uint8Array | null> {
+  if (!response.body) return null;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const readWork = (async () => {
+      while (total < maxBytes) {
+        const { value, done } = await reader.read();
+        if (done || !value || !value.length) break;
+        const take = Math.min(value.length, maxBytes - total);
+        chunks.push(take === value.length ? value : value.subarray(0, take));
+        total += take;
+      }
+    })();
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('probe timeout')), timeoutMs);
+    });
+    await Promise.race([readWork, timeout]);
+  } catch {
+    // Return partial bytes collected so far
+  } finally {
+    if (timer) clearTimeout(timer);
+    void reader.cancel().catch(() => {});
+  }
+  if (total < TS_MIN_SNIFF_BYTES) return null;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out;
+}
+
+const TS_MIN_SNIFF_BYTES = 376;
+
+function extractFirstMediaSegmentUrl(playlistText: string, baseUrl: string): string | null {
+  const lines = playlistText.split(/\r?\n/);
+  let nextIsSubPlaylist = false;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('#')) {
+      if (/^#EXT-X-STREAM-INF/i.test(line)) nextIsSubPlaylist = true;
+      continue;
+    }
+    if (nextIsSubPlaylist || /\.m3u8?(\?|$)/i.test(line)) {
+      nextIsSubPlaylist = false;
+      continue;
+    }
+    try {
+      return new URL(line, baseUrl).toString();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+async function probeLiveStreamCodecs(session: StalkerHekSession): Promise<TsCodecInfo | null> {
+  let probeUrl = session.upstreamUrl;
+  if (session.streamKind === 'hls') {
+    let text = session.initialPlaylistText || '';
+    let baseUrl = session.initialPlaylistUrl || session.upstreamUrl;
+    if (!text) {
+      try {
+        const fetched = await fetchWithSafeRedirects(
+          session.upstreamUrl,
+          buildMediaHeadersForTarget(session, session.upstreamUrl),
+          {},
+          3_500
+        );
+        if (fetched.response.ok) {
+          text = await fetched.response.text();
+          baseUrl = fetched.finalUrl;
+          session.initialPlaylistText = text;
+          session.initialPlaylistUrl = baseUrl;
+          session.initialPlaylistExpiresAt = Date.now() + INITIAL_PLAYLIST_CACHE_TTL_MS;
+        }
+      } catch {
+        return null;
+      }
+    }
+    const segUrl = extractFirstMediaSegmentUrl(text, baseUrl);
+    if (!segUrl) return null;
+    probeUrl = segUrl;
+  }
+
+  try {
+    const { response } = await fetchWithSafeRedirects(
+      probeUrl,
+      buildMediaHeadersForTarget(session, probeUrl),
+      { Range: `bytes=0-${MAX_CODEC_PROBE_BYTES - 1}` },
+      3_500
+    );
+    if (!response.ok) return null;
+    const sample = await readFirstBytes(response, MAX_CODEC_PROBE_BYTES, 2_800);
+    if (!sample) return null;
+    const info = parseTsStreamCodecs(sample);
+    if (!info.videoCodec && !info.audioCodec) return null;
+    return info;
+  } catch {
+    return null;
+  }
+}
+
+async function waitForFirstTranscodeSegment(playlistPath: string, timeoutMs = 8_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (fs.existsSync(playlistPath)) {
+        const content = fs.readFileSync(playlistPath, 'utf8');
+        if (/#EXTINF:/i.test(content)) {
+          return true;
+        }
+      }
+    } catch {
+      // Wait and retry
+    }
+    await new Promise((resolve) => setTimeout(resolve, 180));
+  }
+  return false;
+}
+
+async function startFfmpegLiveTranscode(
+  session: StalkerHekSession,
+  codecInfo: TsCodecInfo
+): Promise<boolean> {
+  try {
+    await assertSafeExternalUrl(session.upstreamUrl);
+  } catch {
+    return false;
+  }
+
+  const outDir = path.join(os.tmpdir(), `zentv-tc-${session.id}`);
+  try {
+    fs.mkdirSync(outDir, { recursive: true });
+  } catch {
+    return false;
+  }
+  const playlistPath = path.join(outDir, 'index.m3u8');
+  const segPattern = path.join(outDir, 'seg_%04d.ts');
+
+  const portalHeaders = buildPortalHeaders(session.portal, session.portal.lastToken);
+  const ua = portalHeaders['User-Agent'] || 'Mozilla/5.0';
+
+  const args: string[] = [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-user_agent',
+    ua,
+    '-reconnect',
+    '1',
+    '-reconnect_streamed',
+    '1',
+    '-reconnect_delay_max',
+    '3',
+    '-i',
+    session.upstreamUrl,
+    '-map',
+    '0:v:0?',
+    '-map',
+    '0:a:0?',
+  ];
+
+  if (codecInfo.needsVideoTranscode) {
+    args.push(
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-tune',
+      'zerolatency',
+      '-pix_fmt',
+      'yuv420p',
+      '-crf',
+      '18',
+      '-g',
+      '50',
+      '-sc_threshold',
+      '0'
+    );
+  } else {
+    args.push('-c:v', 'copy');
+  }
+
+  if (codecInfo.audioCodec === 'aac') {
+    args.push('-c:a', 'copy');
+  } else {
+    args.push(
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+      '-ac',
+      '2',
+      '-ar',
+      '48000'
+    );
+  }
+
+  args.push(
+    '-f',
+    'hls',
+    '-hls_time',
+    '2',
+    '-hls_list_size',
+    '6',
+    '-hls_flags',
+    'delete_segments+append_list+omit_endlist',
+    '-hls_segment_filename',
+    segPattern,
+    playlistPath
+  );
+
+  let proc: ChildProcess;
+  try {
+    proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'ignore'] });
+  } catch {
+    try {
+      fs.rmSync(outDir, { recursive: true, force: true });
+    } catch {
+      // Ignore
+    }
+    return false;
+  }
+
+  session.transcodeDir = outDir;
+  session.transcodeProcess = proc;
+  session.transcodeActive = true;
+
+  proc.on('exit', () => {
+    if (session.transcodeProcess === proc) {
+      session.transcodeProcess = undefined;
+      session.transcodeActive = false;
+    }
+  });
+  proc.on('error', () => {
+    if (session.transcodeProcess === proc) {
+      session.transcodeProcess = undefined;
+      session.transcodeActive = false;
+    }
+  });
+
+  const ready = await waitForFirstTranscodeSegment(playlistPath, 8_500);
+  if (!ready || !sessions.has(session.id)) {
+    cleanupTranscodeResources(session);
+    return false;
+  }
+  return true;
+}
+
+export function handleTranscodePlaylist(req: Request, res: Response): void {
+  const session = getStalkerHekSession(String(req.params.sessionId || ''));
+  if (!session || !session.transcodeDir) {
+    res.status(404).send('Transcode session not found');
+    return;
+  }
+  const playlistPath = path.join(session.transcodeDir, 'index.m3u8');
+  if (!fs.existsSync(playlistPath)) {
+    res.status(503).send('Transcode playlist not ready');
+    return;
+  }
+  session.lastActivityAt = Date.now();
+  res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.status(200).send(fs.readFileSync(playlistPath, 'utf8'));
+}
+
+export function handleTranscodeSegment(req: Request, res: Response): void {
+  const session = getStalkerHekSession(String(req.params.sessionId || ''));
+  if (!session || !session.transcodeDir) {
+    res.status(404).send('Transcode session not found');
+    return;
+  }
+  const seg = String(req.params.seg || '');
+  if (!/^[a-zA-Z0-9._-]+\.(ts|m4s|mp4)$/.test(seg)) {
+    res.status(400).send('Invalid segment name');
+    return;
+  }
+  const baseDir = path.resolve(session.transcodeDir);
+  const fullPath = path.resolve(baseDir, seg);
+  if (!fullPath.startsWith(baseDir + path.sep) || !fs.existsSync(fullPath)) {
+    res.status(404).send('Segment not found');
+    return;
+  }
+  session.lastActivityAt = Date.now();
+  res.setHeader('Content-Type', 'video/mp2t');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  fs.createReadStream(fullPath).pipe(res);
 }

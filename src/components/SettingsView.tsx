@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Globe } from 'lucide-react';
 import type { AppSettings, FavoriteCategory, StarterTab } from '../types';
+import { getEffectiveBeinCategoryIds } from '../lib/beinResolver';
 import { waitAndFocus } from '../lib/dpad';
 import { MatchesSourceModal } from './MatchesSourceModal';
 import { StarterTabModal } from './StarterTabModal';
@@ -43,10 +44,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onChange({ ...settings, ...patch });
   };
 
+  const selectedBeinIds = getEffectiveBeinCategoryIds(settings);
+  const firstBeinCat = favoriteCategories.find((c) => c.id === selectedBeinIds[0]);
   const matchSourceLabel =
-    settings.matchSourceMode === 'bein_ar'
-      ? settings.beinFavoriteCategoryName || 'beIN SPORTS'
-      : 'Default';
+    selectedBeinIds.length > 1
+      ? `${selectedBeinIds.length} categories`
+      : firstBeinCat?.title || settings.beinFavoriteCategoryName || 'Select categories';
 
   return (
     <div className="flex h-full flex-col overflow-hidden px-[1.125rem] pt-[0.875rem]">
@@ -106,26 +109,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <span className="font-arabic max-w-[14rem] truncate">{matchSourceLabel}</span>
                 <ZenChevronRightIcon className="ml-[0.375rem] h-[1.25rem] w-[1.25rem] text-[#9E9B93]" />
               </span>
-            </button>
-
-            {/* Hide unmatched beIN matches */}
-            <button
-              type="button"
-              data-focusable="true"
-              data-settings-row="true"
-              data-focus-key="settings:hide-unmatched-bein"
-              onClick={() =>
-                update({ hideUnmatchedBeinMatches: !settings.hideUnmatchedBeinMatches })
-              }
-              className="relative flex min-h-[3.25rem] w-full items-center border-b border-[#2B2823] px-[0.875rem] py-[0.5rem] text-left transition-colors hover:bg-[#22201C]"
-            >
-              <span className="zen-icon-chip flex h-[2.25rem] w-[2.25rem] shrink-0 items-center justify-center p-[0.5rem] text-[#D4AF37]">
-                <ZenTuneIcon className="h-full w-full" />
-              </span>
-              <span className="ml-[0.875rem] mr-[0.75rem] flex-1 truncate text-[0.90625rem] font-bold text-[#F4F1EA]">
-                Hide unmatched matches
-              </span>
-              <ZenSwitch checked={Boolean(settings.hideUnmatchedBeinMatches)} />
             </button>
 
             {/* HLS mode */}
@@ -207,15 +190,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       <MatchesSourceModal
         open={sourceModalOpen}
-        currentMode={settings.matchSourceMode || 'default'}
-        currentCategoryId={settings.beinFavoriteCategoryId || ''}
+        currentMode="bein_ar"
+        selectedCategoryIds={selectedBeinIds}
         favoriteCategories={favoriteCategories}
-        onSave={(mode, category) => {
+        onSave={(_mode, categories) => {
           setSourceModalOpen(false);
+          const ids = categories.map((c) => c.id);
+          const first = categories[0];
           update({
-            matchSourceMode: mode,
-            beinFavoriteCategoryId: category ? category.id : settings.beinFavoriteCategoryId,
-            beinFavoriteCategoryName: category ? category.title : settings.beinFavoriteCategoryName,
+            matchSourceMode: 'bein_ar',
+            beinFavoriteCategoryIds: ids,
+            beinFavoriteCategoryId: first ? first.id : '',
+            beinFavoriteCategoryName: first ? first.title : '',
           });
           waitAndFocus({ focusKey: 'settings:match-source', selector: 'main [data-focus-default="true"]' });
         }}
