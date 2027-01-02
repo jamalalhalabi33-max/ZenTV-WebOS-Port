@@ -240,3 +240,37 @@ export function saveWatchProgress(
   }
 }
 
+const MATCH_SERVERS_STORAGE_KEY = 'zentv_webos_match_server_keys_v1';
+
+export function loadSavedMatchServerKeys(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(MATCH_SERVERS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getSavedMatchServerKey(channelNumber: number): string | null {
+  if (!Number.isFinite(channelNumber) || channelNumber < 1 || channelNumber > 9) return null;
+  const map = loadSavedMatchServerKeys();
+  const val = map[String(channelNumber)];
+  return typeof val === 'string' && val.trim() ? val.trim() : null;
+}
+
+export function setSavedMatchServerKey(channelNumber: number, stableKey: string): void {
+  if (!Number.isFinite(channelNumber) || channelNumber < 1 || channelNumber > 9) return;
+  const trimmed = String(stableKey || '').trim();
+  if (!trimmed) return;
+  try {
+    const map = loadSavedMatchServerKeys();
+    map[String(channelNumber)] = trimmed;
+    localStorage.setItem(MATCH_SERVERS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota issues on older TV browsers
+  }
+}
+
+

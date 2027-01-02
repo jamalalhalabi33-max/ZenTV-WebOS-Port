@@ -4,6 +4,7 @@ import type {
   AppSettings,
   FavoriteCategory,
   M3uPlaylist,
+  ResolvedBeinServer,
   StalkerCategory,
   StalkerFavorite,
   StalkerMediaItem,
@@ -66,6 +67,7 @@ import {
   savePlaylists,
   savePortals,
   saveSettings,
+  setSavedMatchServerKey,
 } from './lib/storage';
 import { useLongPress } from './hooks/useLongPress';
 import { AddPlaylistModal } from './components/AddPlaylistModal';
@@ -475,6 +477,9 @@ export default function App() {
     playlist: StalkerMediaItem[];
     origin: PlaybackOrigin;
     originFocusKey?: string;
+    matchChannelNumber?: number;
+    matchServers?: ResolvedBeinServer[];
+    activeMatchServerKey?: string;
   } | null>(null);
   const [matchModalOpen, setMatchModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
@@ -518,8 +523,8 @@ export default function App() {
     const btn = navBtnRefs.current[tab];
     if (!btn || btn.offsetHeight <= 0) return null;
     const rootPx = parseFloat(window.getComputedStyle(document.documentElement).fontSize || '16') || 16;
-    // 1:1 bg_nav_sliding_pill.xml / bg_nav_focus_pill.xml inset="1dp"
-    const insetPx = rootPx * 0.0625;
+    // 1:1 bg_nav_sliding_pill.xml / bg_nav_focus_pill.xml inset="1.5dp"
+    const insetPx = rootPx * 0.09375;
     return {
       y: btn.offsetTop + insetPx,
       h: Math.max(0, btn.offsetHeight - insetPx * 2),
@@ -1414,14 +1419,14 @@ export default function App() {
           <div
             ref={focusPillRef}
             aria-hidden="true"
-            className="zen-nav-focus-pill pointer-events-none absolute left-[0.0625rem] right-[0.0625rem] top-0"
+            className="zen-nav-focus-pill pointer-events-none absolute left-[0.09375rem] right-[0.09375rem] top-0"
             style={{ opacity: 0 }}
           />
 
           <div
             ref={slidingPillRef}
             aria-hidden="true"
-            className="zen-nav-pill pointer-events-none absolute left-[0.0625rem] right-[0.0625rem] top-0"
+            className="zen-nav-pill pointer-events-none absolute left-[0.09375rem] right-[0.09375rem] top-0"
             style={{ opacity: 0 }}
           />
 
@@ -1571,7 +1576,7 @@ export default function App() {
               settings={settings}
               portals={portals}
               favoriteCategories={favoriteCategories}
-              onPlayStalkerChannel={(portal, item, playlist) => {
+              onPlayStalkerChannel={(portal, item, playlist, matchContext) => {
                 setActivePortalId(null);
                 setActivePlaylistId(null);
                 setActiveSection(null);
@@ -1582,6 +1587,9 @@ export default function App() {
                   playlist,
                   origin: 'matches',
                   originFocusKey: recallFocus('matches') || undefined,
+                  matchChannelNumber: matchContext?.channelNumber,
+                  matchServers: matchContext?.servers,
+                  activeMatchServerKey: matchContext?.activeServerKey,
                 });
               }}
               onNotify={showToast}
@@ -2209,6 +2217,23 @@ export default function App() {
             item={playback.item}
             playlist={playback.playlist}
             settings={settings}
+            matchServers={playback.matchServers}
+            activeMatchServerKey={playback.activeMatchServerKey}
+            onSelectMatchServer={(server) => {
+              setPlayback((prev) => {
+                if (!prev) return null;
+                if (prev.matchChannelNumber) {
+                  setSavedMatchServerKey(prev.matchChannelNumber, server.id);
+                }
+                return {
+                  ...prev,
+                  portal: server.portal,
+                  item: server.item,
+                  playlist: server.playlist,
+                  activeMatchServerKey: server.id,
+                };
+              });
+            }}
             onUpdatePortal={handleSavePortal}
             onSwitchItem={(nextItem) =>
               setPlayback((prev) => (prev ? { ...prev, item: nextItem } : null))

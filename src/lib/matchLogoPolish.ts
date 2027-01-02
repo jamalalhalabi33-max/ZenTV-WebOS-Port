@@ -9,7 +9,7 @@
  * so they can be unit-tested directly under Node.js.
  */
 
-export const MATCH_LOGO_CACHE_KEY_SUFFIX = '#zen_match_v3s';
+export const MATCH_LOGO_CACHE_KEY_SUFFIX = '#zen_match_v4s';
 export const MATCH_LOGO_DECODE_PX = 256;
 
 export interface PixelBuffer {
@@ -325,7 +325,97 @@ export function addWhiteOuterStrokePixels(
 }
 
 /**
- * Pure pixel pipeline combining optional white-box removal + automatic dark-crest halo.
+ * Exact 1:1 port of upstream TvImageLoader.kt `centerAndTrimLogo`.
+ * Trims asymmetric transparent margins and centers club crests optically inside a square canvas
+ * with 3% uniform padding so paired team crests align cleanly on match bars.
+ */
+export function centerAndTrimLogoPixels(
+  src: Uint8ClampedArray,
+  width: number,
+  height: number
+): PixelBuffer {
+  if (width <= 4 || height <= 4) return { data: src, width, height };
+
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  const alphaThreshold = 24;
+
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * width;
+    for (let x = 0; x < width; x++) {
+      if (src[(rowOff + x) * 4 + 3] >= alphaThreshold) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return { data: src, width, height };
+
+  const leftPad = minX;
+  const rightPad = width - 1 - maxX;
+  const topPad = minY;
+  const bottomPad = height - 1 - maxY;
+  const maxMarginRatioX = Math.max(leftPad, rightPad) / width;
+  const maxMarginRatioY = Math.max(topPad, bottomPad) / height;
+  const asymmetryX = Math.abs(leftPad - rightPad) / width;
+  const asymmetryY = Math.abs(topPad - bottomPad) / height;
+
+  if (
+    maxMarginRatioX <= 0.04 &&
+    maxMarginRatioY <= 0.04 &&
+    asymmetryX <= 0.02 &&
+    asymmetryY <= 0.02
+  ) {
+    return { data: src, width, height };
+  }
+
+  const contentW = Math.max(1, maxX - minX + 1);
+  const contentH = Math.max(1, maxY - minY + 1);
+  const contentMax = Math.max(contentW, contentH);
+  const uniformPad = Math.max(1, Math.floor(contentMax * 0.03));
+  const rawSquare = contentMax + uniformPad * 2;
+  const targetSquare = Math.min(rawSquare, Math.max(width, height, contentMax));
+  const drawScale =
+    rawSquare > targetSquare ? Math.max(1, targetSquare - 2) / contentMax : 1;
+  const dstW = Math.max(1, Math.floor(contentW * drawScale));
+  const dstH = Math.max(1, Math.floor(contentH * drawScale));
+  const dstLeft = Math.floor((targetSquare - dstW) / 2);
+  const dstTop = Math.floor((targetSquare - dstH) / 2);
+
+  const out = new Uint8ClampedArray(targetSquare * targetSquare * 4);
+  if (drawScale === 1 && dstW === contentW && dstH === contentH) {
+    for (let row = 0; row < contentH; row++) {
+      const srcStart = ((minY + row) * width + minX) * 4;
+      const srcEnd = srcStart + contentW * 4;
+      const dstStart = ((dstTop + row) * targetSquare + dstLeft) * 4;
+      out.set(src.subarray(srcStart, srcEnd), dstStart);
+    }
+  } else {
+    // Bilinear-free nearest-area fast downsample safe on Chromium 68 & Node.js
+    for (let dy = 0; dy < dstH; dy++) {
+      const sy = Math.min(maxY, minY + Math.floor((dy * contentH) / dstH));
+      for (let dx = 0; dx < dstW; dx++) {
+        const sx = Math.min(maxX, minX + Math.floor((dx * contentW) / dstW));
+        const so = (sy * width + sx) * 4;
+        const doff = ((dstTop + dy) * targetSquare + (dstLeft + dx)) * 4;
+        out[doff] = src[so];
+        out[doff + 1] = src[so + 1];
+        out[doff + 2] = src[so + 2];
+        out[doff + 3] = src[so + 3];
+      }
+    }
+  }
+
+  return { data: out, width: targetSquare, height: targetSquare };
+}
+
+/**
+ * Pure pixel pipeline combining optional white-box removal, optical logo centering/trimming,
+ * and automatic dark-crest white outer contour halo.
  */
 export function polishMatchLogoPixels(
   src: Uint8ClampedArray,
@@ -336,10 +426,11 @@ export function polishMatchLogoPixels(
   const cleaned = stripWhiteBox
     ? removeSolidWhiteBackgroundPixels(src, width, height)
     : { data: src, width, height };
-  if (needsLightContourStrokePixels(cleaned.data, cleaned.width, cleaned.height)) {
-    return addWhiteOuterStrokePixels(cleaned.data, cleaned.width, cleaned.height);
+  const centered = centerAndTrimLogoPixels(cleaned.data, cleaned.width, cleaned.height);
+  if (needsLightContourStrokePixels(centered.data, centered.width, centered.height)) {
+    return addWhiteOuterStrokePixels(centered.data, centered.width, centered.height);
   }
-  return cleaned;
+  return centered;
 }
 
 function loadBlobIntoImage(blob: Blob): Promise<HTMLImageElement | null> {

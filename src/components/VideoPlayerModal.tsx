@@ -15,10 +15,12 @@ import {
 } from './ZenIcons';
 import type {
   AppSettings,
+  ResolvedBeinServer,
   ResolvedStreamInfo,
   StalkerMediaItem,
   StalkerPortal,
 } from '../types';
+import { MatchServerOverlay, type MatchServerOverlayHandle } from './MatchServerOverlay';
 import { destroyProxySession, resolveStream } from '../lib/api';
 import { applyHighestHlsQuality, HIGH_QUALITY_HLS_OPTIONS } from '../lib/hlsQuality';
 import {
@@ -48,6 +50,9 @@ interface VideoPlayerModalProps {
   item: StalkerMediaItem;
   playlist?: StalkerMediaItem[];
   settings: AppSettings;
+  matchServers?: ResolvedBeinServer[];
+  activeMatchServerKey?: string;
+  onSelectMatchServer?: (server: ResolvedBeinServer) => void;
   onUpdatePortal: (portal: StalkerPortal) => void;
   onSwitchItem: (item: StalkerMediaItem) => void;
   onClose: () => void;
@@ -67,16 +72,21 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   item,
   playlist = [],
   settings,
+  matchServers,
+  activeMatchServerKey,
+  onSelectMatchServer,
   onUpdatePortal,
   onSwitchItem,
   onClose,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const overlayRef = useRef<MatchServerOverlayHandle | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const zapTimerRef = useRef<number | null>(null);
   const stallTimerRef = useRef<number | null>(null);
+  const frameRevealTimerRef = useRef<number | null>(null);
   const activeSessionRef = useRef<string | undefined>(undefined);
   const hasAttachedStreamRef = useRef(false);
   const playbackGenRef = useRef(0);
@@ -85,6 +95,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [streamInfo, setStreamInfo] = useState<ResolvedStreamInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [buffering, setBuffering] = useState(false);
+  const [hasVideoFrame, setHasVideoFrame] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -95,6 +106,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [zapOsd, setZapOsd] = useState<{ name: string; number?: string } | null>(null);
 
   const isLive = item.mediaType === 'itv';
+  const hasMatchServers = Boolean(isLive && matchServers && matchServers.length > 1 && onSelectMatchServer);
   const progressKey = makeWatchProgressKey(portal.id, item.id, item.seriesNumber);
   const currentIdx = playlist.findIndex((p) => p.id === item.id && p.cmd === item.cmd);
   const canSwitchPrev = isLive && currentIdx > 0;
@@ -123,8 +135,24 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     }
   }, []);
 
+  const clearFrameRevealTimer = useCallback(() => {
+    if (frameRevealTimerRef.current !== null) {
+      window.clearTimeout(frameRevealTimerRef.current);
+      frameRevealTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleFrameRevealFailsafe = useCallback(() => {
+    clearFrameRevealTimer();
+    frameRevealTimerRef.current = window.setTimeout(() => {
+      frameRevealTimerRef.current = null;
+      setHasVideoFrame(true);
+    }, 1000);
+  }, [clearFrameRevealTimer]);
+
   const cleanupPlayback = useCallback(() => {
     clearStallTimer();
+    clearFrameRevealTimer();
     hasAttachedStreamRef.current = false;
     if (hlsRef.current) {
       try {
@@ -150,7 +178,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       activeSessionRef.current = undefined;
       void destroyProxySession(sid);
     }
-  }, [clearStallTimer]);
+  }, [clearStallTimer, clearFrameRevealTimer]);
 
   // Reset resume state when item changes
   useEffect(() => {
@@ -158,18 +186,20 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     lastSavedSecRef.current = 0;
     setCurrentTime(0);
     setDuration(0);
-    if (isLive) {
+    setHasVideoFrame(false);
+    if (isLive && !hasMatchServers) {
       showZapOsd(item);
     } else {
       setZapOsd(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.id, item.cmd, item.seriesNumber]);
+  }, [item.id, item.cmd, item.seriesNumber, hasMatchServers]);
 
   // Resolve stream link through StalkerHek / HLS Mode backend (or bypass directly for M3U items)
   useEffect(() => {
     const myGen = ++playbackGenRef.current;
     setLoading(true);
+    setHasVideoFrame(false);
     setError(null);
     setStreamInfo(null);
 
@@ -475,11 +505,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
       if (zapTimerRef.current) window.clearTimeout(zapTimerRef.current);
       clearStallTimer();
+      clearFrameRevealTimer();
       if (enteredFs) {
         void exitFullscreenSafe();
       }
     };
-  }, [clearStallTimer]);
+  }, [clearStallTimer, clearFrameRevealTimer]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -488,9 +519,22 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         video.muted = false;
         setIsMuted(false);
       }
+
+      // Let MatchServerOverlay consume D-pad / OK / Back when active & no fatal player error
+      if (hasMatchServers && !error && overlayRef.current) {
+        if (overlayRef.current.handleKeyDown(e)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+      }
+
       if (isBackEvent(e)) {
         e.preventDefault();
         e.stopPropagation();
+        if (overlayRef.current && overlayRef.current.handleBack()) {
+          return;
+        }
         onClose();
         return;
       }
@@ -524,7 +568,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         e.preventDefault();
         e.stopPropagation();
         const nextItem = playlist[currentIdx - 1];
-        showZapOsd(nextItem);
+        if (!hasMatchServers) showZapOsd(nextItem);
         onSwitchItem(nextItem);
         return;
       }
@@ -532,7 +576,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         e.preventDefault();
         e.stopPropagation();
         const nextItem = playlist[currentIdx + 1];
-        showZapOsd(nextItem);
+        if (!hasMatchServers) showZapOsd(nextItem);
         onSwitchItem(nextItem);
         return;
       }
@@ -565,7 +609,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [scheduleHideControls, showZapOsd, onClose, isLive, canSwitchPrev, canSwitchNext, playlist, currentIdx, onSwitchItem, controlsVisible, error]);
+  }, [scheduleHideControls, showZapOsd, onClose, isLive, hasMatchServers, canSwitchPrev, canSwitchNext, playlist, currentIdx, onSwitchItem, controlsVisible, error]);
 
   useEffect(() => {
     if (error) {
@@ -629,6 +673,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           v.muted = false;
           setIsMuted(false);
         }
+        if (hasMatchServers && overlayRef.current) {
+          overlayRef.current.handleOutsideTap();
+          return;
+        }
         scheduleHideControls();
       }}
     >
@@ -637,20 +685,32 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         playsInline
         autoPlay
         className="fixed bottom-0 left-0 right-0 top-0 h-screen w-screen bg-black object-contain"
+        style={{
+          opacity: hasVideoFrame ? 1 : 0,
+          transition: 'opacity 120ms ease-out',
+        }}
+        onLoadedData={() => {
+          clearFrameRevealTimer();
+          setHasVideoFrame(true);
+        }}
         onPlay={() => {
           clearStallTimer();
           setIsPlaying(true);
           setBuffering(false);
           setLoading(false);
+          scheduleFrameRevealFailsafe();
         }}
         onPause={() => setIsPlaying(false)}
         onWaiting={() => setBuffering(true)}
         onCanPlay={() => {
           setBuffering(false);
           setLoading(false);
+          scheduleFrameRevealFailsafe();
         }}
         onPlaying={() => {
           clearStallTimer();
+          clearFrameRevealTimer();
+          setHasVideoFrame(true);
           setBuffering(false);
           setLoading(false);
         }}
@@ -667,6 +727,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         onError={() => {
           if (hasAttachedStreamRef.current) {
             clearStallTimer();
+            clearFrameRevealTimer();
             setLoading(false);
             setBuffering(false);
             setError('Could not play this stream.');
@@ -674,8 +735,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         }}
       />
 
-      {/* Ephemeral Live TV Channel Zap OSD */}
-      {isLive && zapOsd && !error && (
+      {/* Ephemeral Live TV Channel Zap OSD (suppressed when bottom-left MatchServerOverlay is active) */}
+      {isLive && !hasMatchServers && zapOsd && !error && (
         <div className="zen-fade-in pointer-events-none fixed bottom-[2rem] left-[2rem] z-20 flex items-center rounded-[0.875rem] border border-[#3A352D] bg-[#141414]/92 px-[1.125rem] py-[0.75rem] shadow-2xl">
           {zapOsd.number && (
             <span className="font-display mr-[0.75rem] text-[0.9375rem] font-bold tabular-nums text-[#D4AF37]">
@@ -686,6 +747,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             {zapOsd.name}
           </span>
         </div>
+      )}
+
+      {/* 1:1 Android Liquid-Morph In-Player Match Server Switcher */}
+      {hasMatchServers && matchServers && onSelectMatchServer && (
+        <MatchServerOverlay
+          ref={overlayRef}
+          servers={matchServers}
+          activeServerKey={activeMatchServerKey}
+          onSelectServer={onSelectMatchServer}
+        />
       )}
 
       {/* Loading / Buffering Dots (never overlaps transport buttons) */}

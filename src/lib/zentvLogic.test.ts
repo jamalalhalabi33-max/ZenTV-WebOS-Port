@@ -1681,3 +1681,169 @@ describe('selectHighestHlsLevel', () => {
     );
   });
 });
+
+describe('evalDampedSpring & MatchServerOverlayController math (1:1 ZenMotion.kt)', () => {
+  it('solves underdamped opening spring with overshoot and converges to target', async () => {
+    const { evalDampedSpring, decelerateInterpolator, smoothstep01, MATCH_SERVER_OVERLAY_MOTION } =
+      await import('./zenMotion');
+
+    const start = evalDampedSpring(
+      0,
+      0,
+      1,
+      MATCH_SERVER_OVERLAY_MOTION.OPEN_ANGULAR_FREQ,
+      MATCH_SERVER_OVERLAY_MOTION.OPEN_DAMPING_RATIO,
+      0
+    );
+    assert.equal(start.value, 0);
+    assert.equal(start.velocity, 0);
+
+    let peak = 0;
+    for (let i = 1; i <= 40; i++) {
+      const s = evalDampedSpring(
+        0,
+        0,
+        1,
+        MATCH_SERVER_OVERLAY_MOTION.OPEN_ANGULAR_FREQ,
+        MATCH_SERVER_OVERLAY_MOTION.OPEN_DAMPING_RATIO,
+        (i / 40) * 0.4
+      );
+      if (s.value > peak) peak = s.value;
+    }
+    assert.ok(peak > 1.0 && peak <= 1.06);
+
+    const end = evalDampedSpring(
+      0,
+      0,
+      1,
+      MATCH_SERVER_OVERLAY_MOTION.OPEN_ANGULAR_FREQ,
+      MATCH_SERVER_OVERLAY_MOTION.OPEN_DAMPING_RATIO,
+      2.0
+    );
+    assert.ok(Math.abs(end.value - 1) < 0.001);
+
+    // Mid-flight interruption preserves live position & velocity
+    const mid = evalDampedSpring(0, 0, 1, 15.8, 0.74, 0.12);
+    const interrupted = evalDampedSpring(mid.value, mid.velocity, 0, 19.5, 0.85, 0);
+    assert.ok(Math.abs(interrupted.value - mid.value) < 1e-6);
+    assert.ok(Math.abs(interrupted.velocity - mid.velocity) < 1e-6);
+
+    // Decelerate and smoothstep helpers
+    assert.equal(decelerateInterpolator(0), 0);
+    assert.equal(decelerateInterpolator(1), 1);
+    assert.equal(decelerateInterpolator(0.5), 0.75);
+    assert.equal(smoothstep01(-1), 0);
+    assert.equal(smoothstep01(0.5), 0.5);
+    assert.equal(smoothstep01(2), 1);
+  });
+});
+
+describe('buildContinuousRoundedRectPath (1:1 FavoriteCategoryPalette.kt)', () => {
+  it('interpolates smoothing cleanly between 0, 0.2, and 1.0', async () => {
+    const { buildContinuousRoundedRectPath, buildIosSquirclePath, MATCH_CARD_CORNER_SMOOTHING } =
+      await import('./squircle');
+
+    assert.equal(MATCH_CARD_CORNER_SMOOTHING, 0.2);
+    const p0 = buildContinuousRoundedRectPath(1, 1, 200, 100, 17, 0);
+    const pMatch = buildContinuousRoundedRectPath(1, 1, 200, 100, 17, 0.2);
+    const p1 = buildContinuousRoundedRectPath(1, 1, 200, 100, 17, 1);
+    const pSquircle = buildIosSquirclePath(1, 1, 200, 100, 17);
+
+    assert.ok(p0.startsWith('M18.00 1.00'));
+    assert.notEqual(p0, pMatch);
+    assert.notEqual(pMatch, p1);
+    assert.equal(p1, pSquircle);
+    assert.equal(buildContinuousRoundedRectPath(0, 0, 0, 0, 17, 0.2), '');
+  });
+});
+
+describe('beinResolver UI formatting & server selection helpers', () => {
+  it('formats channel and category labels cleanly without altering matching keys', async () => {
+    const { formatDisplayNameForUi, sanitizeCategorySubtitle, isExcludedLanguage, selectInitialMatchServer } =
+      await import('./beinResolver');
+
+    assert.equal(formatDisplayNameForUi('AR | beIN SPORTS 1 HD'), 'beIN SPORTS 1 HD');
+    assert.equal(formatDisplayNameForUi('TR: beIN Sports 2'), 'beIN Sports 2');
+    assert.equal(formatDisplayNameForUi('VIP / Sports - UK'), 'VIP Sports');
+    assert.equal(formatDisplayNameForUi('beIN SPORTS 1'), 'beIN SPORTS 1');
+
+    assert.equal(sanitizeCategorySubtitle('http://example.com:8080/live'), '');
+    assert.equal(sanitizeCategorySubtitle('192.168.1.1:8000'), '');
+    assert.equal(sanitizeCategorySubtitle('Main Portal'), 'Main Portal');
+
+    assert.equal(isExcludedLanguage('beIN SPORTS 1 EN'), true);
+    assert.equal(isExcludedLanguage('beIN SPORTS 2 French'), true);
+    assert.equal(isExcludedLanguage('beIN SPORTS TR'), true);
+    assert.equal(isExcludedLanguage('beIN SPORTS 1 AR HD'), false);
+
+    const servers = [{ id: 's1' }, { id: 's2' }, { id: 's3' }];
+    assert.deepEqual(
+      selectInitialMatchServer(servers, 's2', (s) => s.id, () => 0.9),
+      { item: { id: 's2' }, shouldPersist: false }
+    );
+    assert.deepEqual(
+      selectInitialMatchServer(servers, 'missing', (s) => s.id, () => 0.5),
+      { item: { id: 's2' }, shouldPersist: true }
+    );
+    assert.equal(selectInitialMatchServer([], null, (s: { id: string }) => s.id), null);
+  });
+});
+
+describe('centerAndTrimLogoPixels (1:1 TvImageLoader.kt)', () => {
+  it('trims asymmetric transparent padding and centers logo on a square canvas', async () => {
+    const { centerAndTrimLogoPixels } = await import('./matchLogoPolish');
+
+    // 40x40 canvas with a 10x10 opaque emblem pushed near the top-left corner
+    const w = 40;
+    const h = 40;
+    const src = new Uint8ClampedArray(w * h * 4);
+    for (let y = 2; y < 12; y++) {
+      for (let x = 2; x < 12; x++) {
+        const o = (y * w + x) * 4;
+        src[o] = 255;
+        src[o + 1] = 215;
+        src[o + 2] = 0;
+        src[o + 3] = 255;
+      }
+    }
+    const res = centerAndTrimLogoPixels(src, w, h);
+    assert.equal(res.width, res.height);
+    assert.ok(res.width < w);
+
+    // Measure resulting left vs right transparent margin -> must be balanced
+    let minX = res.width;
+    let maxX = -1;
+    for (let y = 0; y < res.height; y++) {
+      for (let x = 0; x < res.width; x++) {
+        if (res.data[(y * res.width + x) * 4 + 3] >= 24) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+        }
+      }
+    }
+    const leftPad = minX;
+    const rightPad = res.width - 1 - maxX;
+    assert.ok(Math.abs(leftPad - rightPad) <= 1);
+  });
+
+  it('leaves an already well-centered tight logo untouched', async () => {
+    const { centerAndTrimLogoPixels } = await import('./matchLogoPolish');
+    const w = 32;
+    const h = 32;
+    const src = new Uint8ClampedArray(w * h * 4);
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const o = (y * w + x) * 4;
+        src[o] = 200;
+        src[o + 1] = 100;
+        src[o + 2] = 50;
+        src[o + 3] = 255;
+      }
+    }
+    const res = centerAndTrimLogoPixels(src, w, h);
+    assert.equal(res.data, src);
+    assert.equal(res.width, w);
+    assert.equal(res.height, h);
+  });
+});
+

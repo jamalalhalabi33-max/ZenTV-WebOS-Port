@@ -109,3 +109,90 @@ export function prefersReducedMotion(): boolean {
     return false;
   }
 }
+
+/**
+ * Exact 1:1 port of ZenMotion.kt `evalDampedSpring` (analytical position + velocity solver).
+ * Allows seamless mid-flight interruption by handing off live position and velocity.
+ */
+export function evalDampedSpring(
+  x0: number,
+  v0: number,
+  target: number,
+  angularFreq: number,
+  dampingRatio: number,
+  elapsedSec: number
+): { value: number; velocity: number } {
+  const t = elapsedSec < 0 ? 0 : elapsedSec;
+  const disp = x0 - target;
+  const w = angularFreq > 0.01 ? angularFreq : 0.01;
+  const z = dampingRatio > 0 ? dampingRatio : 0;
+
+  if (z < 0.999) {
+    const sqrtTerm = Math.sqrt(1 - z * z);
+    const wd = w * sqrtTerm;
+    const b = (v0 + z * w * disp) / wd;
+    const decay = Math.exp(-z * w * t);
+    const cosT = Math.cos(wd * t);
+    const sinT = Math.sin(wd * t);
+    const value = target + decay * (disp * cosT + b * sinT);
+    const velocity =
+      decay *
+      ((b * wd - z * w * disp) * cosT - (disp * wd + z * w * b) * sinT);
+    return { value, velocity };
+  }
+
+  if (z > 1.001) {
+    const sqrtTerm = Math.sqrt(z * z - 1);
+    const r1 = -w * (z - sqrtTerm);
+    const r2 = -w * (z + sqrtTerm);
+    const c2 = (v0 - r1 * disp) / (r2 - r1);
+    const c1 = disp - c2;
+    const e1 = Math.exp(r1 * t);
+    const e2 = Math.exp(r2 * t);
+    return {
+      value: target + c1 * e1 + c2 * e2,
+      velocity: c1 * r1 * e1 + c2 * r2 * e2,
+    };
+  }
+
+  // Critically damped (z ≈ 1)
+  const decay = Math.exp(-w * t);
+  const c2 = v0 + w * disp;
+  return {
+    value: target + (disp + c2 * t) * decay,
+    velocity: (c2 - w * (disp + c2 * t)) * decay,
+  };
+}
+
+/**
+ * Exact Android DecelerateInterpolator() (1 - (1 - t)^2).
+ */
+export function decelerateInterpolator(t: number): number {
+  const x = t < 0 ? 0 : t > 1 ? 1 : t;
+  return 1 - (1 - x) * (1 - x);
+}
+
+/**
+ * Cubic smoothstep used by MatchServerOverlayController crossfade.
+ */
+export function smoothstep01(raw: number): number {
+  const x = raw < 0 ? 0 : raw > 1 ? 1 : raw;
+  return x * x * (3 - 2 * x);
+}
+
+/**
+ * Exact MatchServerOverlayController.kt animation constants.
+ */
+export const MATCH_SERVER_OVERLAY_MOTION = {
+  AUTO_HIDE_DELAY_MS: 2500,
+  SHOW_DURATION_MS: 220,
+  HIDE_DURATION_MS: 185,
+  HIDDEN_SCALE: 0.54,
+  OPEN_ANGULAR_FREQ: 15.8,
+  OPEN_DAMPING_RATIO: 0.74,
+  OPEN_DURATION_MS: 400,
+  CLOSE_ANGULAR_FREQ: 19.5,
+  CLOSE_DAMPING_RATIO: 0.85,
+  CLOSE_DURATION_MS: 290,
+} as const;
+

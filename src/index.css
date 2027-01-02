@@ -261,6 +261,87 @@ select:focus,
   box-shadow: 0 0 0 2px #ECC856, 0 10px 24px rgba(0, 0, 0, 0.54);
 }
 
+/* 1:1 ZenTopClipViewFlipper.kt: clip strictly at top edge while preserving focus zoom left/right/bottom */
+.zen-top-clip {
+  -webkit-clip-path: inset(0 -200px -24px -200px);
+  clip-path: inset(0 -200px -24px -200px);
+}
+
+/* 1:1 MatchCardDrawableFactory.kt & MatchesAdapter.kt continuous rounded SVG match card */
+.zen-match-card {
+  position: relative;
+  border: none !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+  border-radius: 1.0625rem;
+  transform: scale(1);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.zen-match-card[data-focused="true"] {
+  border: none !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+  transform: scale(1.01275);
+  z-index: 20;
+}
+.zen-match-card .zen-match-card-svg-rest {
+  opacity: 1;
+}
+.zen-match-card .zen-match-card-svg-focus {
+  opacity: 0;
+}
+.zen-match-card[data-focused="true"] .zen-match-card-svg-rest {
+  opacity: 0;
+}
+.zen-match-card[data-focused="true"] .zen-match-card-svg-focus {
+  opacity: 1;
+}
+
+/* 1:1 bg_match_source_dialog.xml & bg_match_source_row.xml */
+.zen-match-source-dialog {
+  background-color: #151412;
+  border: 1px solid #2A2722;
+  border-radius: 1.375rem;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.74);
+  animation: zenDialogIn 270ms cubic-bezier(0.22, 1, 0.36, 1);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.zen-match-source-row {
+  background-color: #1E1D1A;
+  border: 1.5px solid transparent;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.zen-match-source-row[data-selected="true"] {
+  background-color: #262014;
+  border-color: transparent;
+}
+.zen-match-source-row[data-focused="true"] {
+  background-color: #24211C !important;
+  border-color: #D4AF37 !important;
+  box-shadow: none !important;
+  transform: scale(1.006);
+}
+.zen-match-source-row[data-selected="true"][data-focused="true"] {
+  background-color: #2E2616 !important;
+  border-color: #D4AF37 !important;
+  box-shadow: none !important;
+  transform: scale(1.006);
+}
+
+/* 1:1 ic_match_server_glyph.png alpha mask tinting (Chromium 68 safe via -webkit-mask) */
+.zen-server-glyph {
+  -webkit-mask-image: url("/icons/ic_match_server_glyph.png");
+  mask-image: url("/icons/ic_match_server_glyph.png");
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  transition: background-color 120ms ease;
+}
+
 /* 1:1 bg_match_card_ended.xml */
 [data-focusable="true"][data-card-variant="ended"][data-focused="true"] {
   border-color: #5A5A64 !important;
@@ -698,7 +779,10 @@ textarea[data-focusable="true"]:focus {
   .zen-nav-pill,
   .zen-nav-focus-pill,
   .zen-fav-cat-bar,
-  .zen-fav-cat-bar .zen-fav-cat-label {
+  .zen-fav-cat-bar .zen-fav-cat-label,
+  .zen-match-card,
+  .zen-match-source-dialog,
+  .zen-match-source-row {
     animation: none !important;
     transition: none !important;
   }

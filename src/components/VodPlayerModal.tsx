@@ -80,6 +80,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
   const hlsRef = useRef<Hls | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const stallTimerRef = useRef<number | null>(null);
+  const frameRevealTimerRef = useRef<number | null>(null);
   const activeSessionRef = useRef<string | undefined>(undefined);
   const playbackGenRef = useRef(0);
   const resumeAppliedRef = useRef(false);
@@ -95,6 +96,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
   const [streamInfo, setStreamInfo] = useState<ResolvedStreamInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [buffering, setBuffering] = useState(false);
+  const [hasVideoFrame, setHasVideoFrame] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -135,6 +137,21 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
       stallTimerRef.current = null;
     }
   }, []);
+
+  const clearFrameRevealTimer = useCallback(() => {
+    if (frameRevealTimerRef.current !== null) {
+      window.clearTimeout(frameRevealTimerRef.current);
+      frameRevealTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleFrameRevealFailsafe = useCallback(() => {
+    clearFrameRevealTimer();
+    frameRevealTimerRef.current = window.setTimeout(() => {
+      frameRevealTimerRef.current = null;
+      setHasVideoFrame(true);
+    }, 1000);
+  }, [clearFrameRevealTimer]);
 
   const refreshTracks = useCallback(
     (info: ResolvedStreamInfo | null) => {
@@ -241,11 +258,12 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
     return () => {
       clearHideTimer();
       clearStallTimer();
+      clearFrameRevealTimer();
       if (getFullscreenElement()) {
         void exitFullscreenSafe();
       }
     };
-  }, [clearHideTimer, clearStallTimer]);
+  }, [clearHideTimer, clearStallTimer, clearFrameRevealTimer]);
 
   // Main dedicated VOD resolve + attach pipeline (isolated from Live TV!)
   useEffect(() => {
@@ -262,6 +280,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
       activeInfoRef.current = null;
       setLoading(true);
       setBuffering(true);
+      setHasVideoFrame(false);
       setError(null);
       setStreamInfo(null);
       setAudioTracks([]);
@@ -775,6 +794,14 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
         ref={videoRef}
         playsInline
         className="h-full w-full bg-black object-contain"
+        style={{
+          opacity: hasVideoFrame ? 1 : 0,
+          transition: 'opacity 120ms ease-out',
+        }}
+        onLoadedData={() => {
+          clearFrameRevealTimer();
+          setHasVideoFrame(true);
+        }}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
           if (Number.isFinite(v.duration) && v.duration > 0) {
@@ -803,9 +830,12 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
           setLoading(false);
           setBuffering(false);
           autoRetriedFreshRef.current = false;
+          scheduleFrameRevealFailsafe();
         }}
         onPlaying={() => {
           clearStallTimer();
+          clearFrameRevealTimer();
+          setHasVideoFrame(true);
           setLoading(false);
           setBuffering(false);
           setIsPlaying(true);
